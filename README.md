@@ -11,6 +11,42 @@ More in [screenshots/dark/](screenshots/dark/):
 - Fabric workspaces, a OneLake Lakehouse, Delta tables and a table's details;
 - the lifecycle rule builder.
 
+## Install
+
+Paste this into PowerShell:
+
+```
+irm https://raw.githubusercontent.com/DaanvS151/wastegate/main/install.ps1 | iex
+```
+
+Or press Win+R and run `powershell -c "irm https://raw.githubusercontent.com/DaanvS151/wastegate/main/install.ps1 | iex"`.
+
+What the command does:
+- downloads `Wastegate.exe` and `wastegate-cli.exe` from the latest release into `%LOCALAPPDATA%\Programs\Wastegate`, with no admin rights needed;
+- checks both against the release's published SHA-256, and changes nothing if either doesn't match;
+- adds Start menu and desktop shortcuts, and puts `wastegate-cli` on your PATH;
+- starts Wastegate.
+
+To **update**, run the same command again, even while Wastegate is open. To **remove** it:
+
+```
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/DaanvS151/wastegate/main/install.ps1))) -Uninstall
+```
+
+Your settings and saved scans stay in `%APPDATA%\Wastegate` and `%LOCALAPPDATA%\Wastegate`.
+
+**Why a command and not a download:** Windows marks files a browser downloads, and SmartScreen warns about marked programs that aren't code-signed. PowerShell doesn't mark the files it downloads, so nothing warns. If you downloaded `Wastegate.exe` with a browser anyway, run `Unblock-File .\Wastegate.exe` (or Properties → Unblock) before the first start.
+
+For scripted installs, these environment variables set options. With the `[scriptblock]` form above, the parameters `-Source`, `-InstallDir`, `-NoShortcuts`, `-NoPath` and `-NoLaunch` do the same.
+
+| Variable | Effect |
+|---|---|
+| `WASTEGATE_SOURCE` | download from another location holding `Wastegate.exe`, `wastegate-cli.exe` and `SHA256SUMS` |
+| `WASTEGATE_INSTALL_DIR` | install somewhere else |
+| `WASTEGATE_NO_SHORTCUTS`, `WASTEGATE_NO_PATH`, `WASTEGATE_NO_LAUNCH` | skip the shortcuts, the PATH entry, or starting Wastegate |
+
+The command needs this repository's `install.ps1` and its latest release to be public.
+
 ## Run it
 
 `Wastegate.exe` is portable: one ~11 MB file, nothing to install and no runtime. Put it anywhere, for example on the desktop or a USB stick, and double-click it. It runs a small local server on `127.0.0.1` and opens in a chromeless Edge window (every Windows 10/11 PC has Edge), so it looks and behaves like a desktop app. Close the window and Wastegate quits.
@@ -33,7 +69,7 @@ wastegate-cli.exe report mystorageacct -o x.html   # no window: write a self-con
 - Each scan's blob index while it's open: `%TEMP%\Wastegate`. Left-over index files are removed after 3 days.
 - **Fully portable:** to keep settings and scans next to the exe instead, create an empty `wastegate.json` beside it. Scans then go to `wastegate-scans` in the same folder.
 
-The first time someone runs a downloaded copy, Windows SmartScreen may warn about an unknown publisher, because the exe isn't code-signed. Choose **More info**, then **Run anyway**. Signing the exe (for example with Azure Trusted Signing) removes the warning.
+A copy downloaded with a browser makes SmartScreen warn about an unknown publisher, because the exe isn't code-signed. Install with the command above to avoid that, or unblock the file first (see Install).
 
 ## Build it
 
@@ -44,6 +80,8 @@ The first time someone runs a downloaded copy, Windows SmartScreen may warn abou
 ```
 
 The script needs Go (see `go.mod`). It embeds the turbo icon, version info and a manifest (with long paths, for deep blob downloads) using `rc.exe` from the Windows SDK and `cvtres.exe` from the MSVC build tools. Without those it still builds, just without the icon. Plain `go build .` also works, using `rsrc_windows_amd64.syso` already in the folder.
+
+**Publishing a release:** `.\build.ps1 -All` also writes `dist\SHA256SUMS`, with the hash of every file that build made. Attach `Wastegate.exe`, `wastegate-cli.exe` and `SHA256SUMS` (plus the other builds and the zip) to a GitHub release: the install command always takes the latest release. Publish the files and `SHA256SUMS` from the same build: every build gives the exe a different hash.
 
 The only dependencies are the Azure SDK's `azcore` and `azidentity`. Everything else, such as the Blob REST client, the XML and Parquet readers and the UI, is in this repository.
 
@@ -293,6 +331,7 @@ Folders keep their largest 1,000 blobs by name (`--top-files`), and smaller ones
 | `fabric.go` | Microsoft Fabric and OneLake |
 | `report.go`, `ui/` | the HTML report and the interface |
 | `build.ps1`, `winres/` | the build, icon, version info and manifest |
+| `install.ps1` | the one-line installer: install, update and uninstall |
 
 ## Tests
 

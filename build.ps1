@@ -49,10 +49,12 @@ if ($rc -and $cvtres) {
 New-Item -ItemType Directory -Force dist | Out-Null
 $env:CGO_ENABLED = "0"
 $ld = "-s -w -X main.version=$Version"
+$built = [Collections.Generic.List[string]]::new() # what this run made, for SHA256SUMS
 function Build($os, $arch, $out, $extra = "") {
     $env:GOOS = $os; $env:GOARCH = $arch
     go build -trimpath -ldflags "$ld $extra" -o "dist\$out" .
     if ($LASTEXITCODE) { throw "go build $os/$arch failed" }
+    $built.Add($out)
     "{0,-34} {1,6:N1} MB" -f $out, ((Get-Item "dist\$out").Length / 1MB)
 }
 try {
@@ -68,3 +70,9 @@ try {
 }
 Compress-Archive -Force dist\Wastegate.exe "dist\Wastegate-$Version-windows-x64.zip"
 "dist\Wastegate-$Version-windows-x64.zip"
+
+# SHA256SUMS: install.ps1 checks every download against it. Publish it with the release.
+$built.Add("Wastegate-$Version-windows-x64.zip")
+$sums = foreach ($n in $built) { "{0}  {1}" -f (Get-FileHash "dist\$n" -Algorithm SHA256).Hash.ToLower(), $n }
+[IO.File]::WriteAllText("$PSScriptRoot\dist\SHA256SUMS", ($sums -join "`n") + "`n")
+"dist\SHA256SUMS"
