@@ -1,0 +1,36 @@
+{
+ "version": 6,
+ "checkpoint": 3,
+ "currentFiles": 3,
+ "currentBytes": 3515,
+ "rows": 29,
+ "listedFiles": 8,
+ "unused": [
+  "region=eu/part-00000-85685d42-cf67-4bb0-9ff3-4c39b859ce5a-c000.snappy.parquet",
+  "region=eu/part-00000-acacff89-77c6-43ae-8be7-cd6925761ff8-c000.snappy.parquet",
+  "region=eu/part-00000-c03bd69c-d208-47e6-b2b8-1fe392058023-c000.snappy.parquet",
+  "region=eu/part-orphan-0000.parquet",
+  "region=us/part-00000-5e5f8adc-0589-4371-a2f0-61e2d91b9889-c000.snappy.parquet"
+ ],
+ "unusedBytes": 5983,
+ "orphan": "region=eu/part-orphan-0000.parquet",
+ "partitionColumns": [
+  "region"
+ ],
+ "schema": [
+  "id",
+  "region",
+  "amount",
+  "note"
+ ],
+ "ops": [
+  "OPTIMIZE",
+  "WRITE",
+  "WRITE",
+  "WRITE",
+  "WRITE",
+  "WRITE",
+  "WRITE"
+ ],
+ "generated": 1797075778
+}

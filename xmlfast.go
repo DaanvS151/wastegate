@@ -1,0 +1,317 @@
+package main
+
+// A streaming parser for List Blobs responses. The XML is regular and machine
+// written, so a tag scanner over bufio.Reader.ReadSlice is far faster than
+// encoding/xml and allocates only the strings it keeps.
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"io"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	blockBlob uint8 = iota
+	pageBlob
+	appendBlob
+)
+
+type blobItem struct {
+	Name      string
+	Snapshot  string
+	VersionID string
+	IsCurrent bool
+	Deleted   bool
+	IsDir     bool // directory placeholder in a hierarchical-namespace account
+	Size      int64
+	Created   int64 // Unix seconds
+	Modified  int64
+	Accessed  int64
+	MD5       [16]byte
+	HasMD5    bool
+	Tier      uint8 // tierCode
+	BlobType  uint8
+}
+
+type blobPage struct {
+	Blobs      []blobItem
+	Prefixes   []string
+	NextMarker string
+}
+
+type field uint8
+
+const (
+	fNone field = iota
+	fName
+	fNext
+	fSnapshot
+	fVersion
+	fIsCurrent
+	fDeleted
+	fCreated
+	fModified
+	fAccessed
+	fSize
+	fMD5
+	fBlobType
+	fTier
+	fResourceType
+)
+
+func blobField(name []byte) field {
+	switch string(name) {
+	case "Snapshot":
+		return fSnapshot
+	case "VersionId":
+		return fVersion
+	case "IsCurrentVersion":
+		return fIsCurrent
+	case "Deleted":
+		return fDeleted
+	case "Creation-Time":
+		return fCreated
+	case "Last-Modified":
+		return fModified
+	case "LastAccessTime":
+		return fAccessed
+	case "Content-Length":
+		return fSize
+	case "Content-MD5":
+		return fMD5
+	case "BlobType":
+		return fBlobType
+	case "AccessTier":
+		return fTier
+	case "ResourceType":
+		return fResourceType
+	}
+	return fNone
+}
+
+var errTokenTooLong = errors.New("list response: token longer than the read buffer")
+
+// parseBlobPage reads one List Blobs response from r into p.
+func parseBlobPage(r *bufio.Reader, p *blobPage) error {
+	var cur *blobItem
+	inPrefix, encoded := false, false
+	want := fNone
+	for {
+		text, err := r.ReadSlice('<')
+		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			if err == bufio.ErrBufferFull {
+				return errTokenTooLong
+			}
+			return err
+		}
+		if want != fNone {
+			assign(p, cur, inPrefix, want, encoded, text[:len(text)-1])
+			want = fNone
+		}
+		tag, err := r.ReadSlice('>')
+		if err != nil {
+			if err == bufio.ErrBufferFull {
+				return errTokenTooLong
+			}
+			return err
+		}
+		tag = tag[:len(tag)-1]
+		if len(tag) == 0 || tag[0] == '?' || tag[0] == '!' {
+			continue
+		}
+		if tag[0] == '/' {
+			switch string(tag[1:]) {
+			case "Blob":
+				cur = nil
+			case "BlobPrefix":
+				inPrefix = false
+			}
+			continue
+		}
+		if tag[len(tag)-1] == '/' { // empty element such as <Content-MD5 />
+			continue
+		}
+		name, attrs := tag, []byte(nil)
+		if i := bytes.IndexByte(tag, ' '); i >= 0 {
+			name, attrs = tag[:i], tag[i:]
+		}
+		switch string(name) {
+		case "Blob":
+			p.Blobs = append(p.Blobs, blobItem{})
+			cur = &p.Blobs[len(p.Blobs)-1]
+		case "BlobPrefix":
+			inPrefix = true
+		case "Name":
+			want = fName
+			encoded = bytes.Contains(attrs, []byte(`Encoded="true"`))
+		case "NextMarker":
+			want = fNext
+		default:
+			if cur != nil {
+				want = blobField(name)
+			}
+		}
+	}
+}
+
+func assign(p *blobPage, cur *blobItem, inPrefix bool, f field, encoded bool, text []byte) {
+	switch f {
+	case fName:
+		s := xmlUnescape(text)
+		if encoded {
+			if d, err := url.PathUnescape(s); err == nil {
+				s = d
+			}
+		}
+		if inPrefix {
+			p.Prefixes = append(p.Prefixes, s)
+		} else if cur != nil {
+			cur.Name = s
+		}
+		return
+	case fNext:
+		p.NextMarker = xmlUnescape(text)
+		return
+	}
+	if cur == nil {
+		return
+	}
+	switch f {
+	case fSnapshot:
+		cur.Snapshot = string(text)
+	case fVersion:
+		cur.VersionID = string(text)
+	case fIsCurrent:
+		cur.IsCurrent = string(text) == "true"
+	case fDeleted:
+		cur.Deleted = string(text) == "true"
+	case fCreated:
+		cur.Created = parseHTTPTime(text)
+	case fModified:
+		cur.Modified = parseHTTPTime(text)
+	case fAccessed:
+		cur.Accessed = parseHTTPTime(text)
+	case fSize:
+		cur.Size, _ = strconv.ParseInt(string(text), 10, 64)
+	case fMD5:
+		if n, err := base64.StdEncoding.Decode(cur.MD5[:], text); err == nil && n == 16 {
+			cur.HasMD5 = true
+		}
+	case fBlobType:
+		switch string(text) {
+		case "PageBlob":
+			cur.BlobType = pageBlob
+		case "AppendBlob":
+			cur.BlobType = appendBlob
+		}
+	case fTier:
+		cur.Tier = tierCodeBytes(text)
+	case fResourceType:
+		cur.IsDir = string(text) == "directory"
+	}
+}
+
+var months = map[string]time.Month{
+	"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
+	"Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
+}
+
+// parseHTTPTime reads "Mon, 02 Jan 2006 15:04:05 GMT" without allocating.
+func parseHTTPTime(b []byte) int64 {
+	if len(b) != 29 {
+		if t, err := time.Parse(time.RFC1123, string(b)); err == nil {
+			return t.Unix()
+		}
+		return 0
+	}
+	num := func(s []byte) int {
+		n := 0
+		for _, c := range s {
+			n = n*10 + int(c-'0')
+		}
+		return n
+	}
+	m := months[string(b[8:11])]
+	return time.Date(num(b[12:16]), m, num(b[5:7]), num(b[17:19]), num(b[20:22]), num(b[23:25]), 0, time.UTC).Unix()
+}
+
+func xmlUnescape(b []byte) string {
+	if bytes.IndexByte(b, '&') < 0 {
+		return string(b)
+	}
+	var sb strings.Builder
+	sb.Grow(len(b))
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c != '&' {
+			sb.WriteByte(c)
+			continue
+		}
+		j := bytes.IndexByte(b[i:], ';')
+		if j < 0 {
+			sb.Write(b[i:])
+			break
+		}
+		ent := b[i+1 : i+j]
+		switch string(ent) {
+		case "amp":
+			sb.WriteByte('&')
+		case "lt":
+			sb.WriteByte('<')
+		case "gt":
+			sb.WriteByte('>')
+		case "quot":
+			sb.WriteByte('"')
+		case "apos":
+			sb.WriteByte('\'')
+		default:
+			var n uint64
+			var err error
+			if len(ent) > 2 && ent[0] == '#' && (ent[1] == 'x' || ent[1] == 'X') {
+				n, err = strconv.ParseUint(string(ent[2:]), 16, 32)
+			} else if len(ent) > 1 && ent[0] == '#' {
+				n, err = strconv.ParseUint(string(ent[1:]), 10, 32)
+			} else {
+				err = errors.New("unknown entity")
+			}
+			if err != nil {
+				sb.Write(b[i : i+j+1])
+			} else {
+				sb.WriteRune(rune(n))
+			}
+		}
+		i += j
+	}
+	return sb.String()
+}
+
+// tierCode packs an access tier into a small code:
+// 0 none, 1 Hot, 2 Cool, 3 Cold, 4 Archive, 5 anything else (e.g. premium P10).
+func tierCodeBytes(t []byte) uint8 {
+	switch string(t) {
+	case "":
+		return 0
+	case "Hot":
+		return 1
+	case "Cool":
+		return 2
+	case "Cold":
+		return 3
+	case "Archive":
+		return 4
+	}
+	return 5
+}
+
+func tierCode(t string) uint8 { return tierCodeBytes([]byte(t)) }
+
+var tierNames = [...]string{"", "Hot", "Cool", "Cold", "Archive", "Other"}
