@@ -1,0 +1,16 @@
+# Build output (build.ps1)
+/dist/
+*.exe
+*.exe~
+/winres/wastegate.rc
+/winres/wastegate.res
+
+# Portable mode: settings and saved scans next to the exe
+wastegate.json
+wastegate-scans/
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
