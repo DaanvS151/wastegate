@@ -81,7 +81,7 @@ A copy downloaded with a browser makes SmartScreen warn about an unknown publish
 
 The script needs Go (see `go.mod`). It embeds the turbo icon, version info and a manifest (with long paths, for deep blob downloads) using `rc.exe` from the Windows SDK and `cvtres.exe` from the MSVC build tools. Without those it still builds, just without the icon. Plain `go build .` also works, using `rsrc_windows_amd64.syso` already in the folder.
 
-**Publishing a release:** `.\build.ps1 -All` also writes `dist\SHA256SUMS`, with the hash of every file that build made. Attach `Wastegate.exe`, `wastegate-cli.exe` and `SHA256SUMS` (plus the other builds and the zip) to a GitHub release: the install command always takes the latest release. Publish the files and `SHA256SUMS` from the same build: every build gives the exe a different hash.
+**Publishing a release:** push a version tag (`git tag v0.5.1`, then `git push origin v0.5.1`). GitHub Actions (`.github/workflows/release.yml`) runs the tests, builds every platform, and publishes the release with `SHA256SUMS`. The install command always takes the latest release. By hand: `.\build.ps1 -All` also writes `dist\SHA256SUMS`. Attach it with `Wastegate.exe` and `wastegate-cli.exe` from that same build, because every build gives the exe a different hash.
 
 The only dependencies are the Azure SDK's `azcore` and `azidentity`. Everything else, such as the Blob REST client, the XML and Parquet readers and the UI, is in this repository.
 

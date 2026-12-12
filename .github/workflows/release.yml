@@ -1,0 +1,40 @@
+# Publishes a release when a version tag is pushed (git tag v0.5.1; git push origin v0.5.1):
+# runs the tests, builds every platform with build.ps1, and attaches the files and
+# their SHA256SUMS, which install.ps1 checks.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test -count=1 .
+
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1 -All -Version ($env:GITHUB_REF_NAME -replace '^v', '')
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $ver = $tag -replace '^v', ''
+          gh release create $tag --title "Wastegate $ver" --generate-notes `
+            dist/Wastegate.exe dist/wastegate-cli.exe dist/SHA256SUMS `
+            dist/wastegate-macos-arm64 dist/wastegate-macos-x64 dist/wastegate-linux-x64 `
+            "dist/Wastegate-$ver-windows-x64.zip"
