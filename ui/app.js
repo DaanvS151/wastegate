@@ -173,9 +173,11 @@ const S = {
 let C = {};
 function readColors() {
   const cs = getComputedStyle(document.documentElement);
-  for (const k of ["panel", "ink", "ink2", "ink3", "line", "s1", "s2", "s3", "t1", "t2", "t3", "t4", "a1", "a2", "a3", "a4", "a5", "file", "rest", "dir", "dirsmall", "frame", "accent"])
+  for (const k of ["panel", "ink", "ink2", "ink3", "line", "s1", "s2", "s3", "t1", "t2", "t3", "t4", "nt", "ntl", "a1", "a2", "a3", "a4", "a5", "file", "rest", "dir", "dirsmall", "frame", "accent"])
     C[k] = cs.getPropertyValue("--" + k).trim();
+  hatchPattern = null;
 }
+let hatchPattern = null;
 readColors();
 
 // ============================================================ server
@@ -977,7 +979,7 @@ function renderStrip() {
   const m = S.meta, r = S.root, el = $("#strip");
   if (!el) return;
   const h = hiddenGap(), pr = S.prices && S.prices.prices;
-  const tiers = [1, 2, 3, 4, 0, 5].filter(i => r.tb[i] > 0).map(i => `<span><i class="sw" style="background:${tierColor(i)}"></i>${TIERS[i]} <b>${fmtBytes(r.tb[i])}</b></span>`).join("");
+  const tiers = [1, 2, 3, 4, 0, 5].filter(i => r.tb[i] > 0).map(i => `<span><i class="sw" style="background:${tierBg(i)}"></i>${TIERS[i]} <b>${fmtBytes(r.tb[i])}</b></span>`).join("");
   const billed = h && (!h.measured || h.hid > 0) ? `<span class="sep"></span><button class="stat hidden-stat" id="stHidden" title="Azure Monitor: ${exact(h.mon.bytes)}, measured around ${esc(fmtDate(monTime(h.mon)))}. Open Insights for details.">${ic("alert")}<b>${fmtBytes(h.mon.bytes)}</b><span class="muted">billed ·</span><b>${fmtBytes(h.gap)}</b><span class="muted">${h.measured ? "hidden, measured" : "not in listings"}</span></button>` : "";
   const lm = S.costs && S.costs.lastMonth, mtd = S.costs && S.costs.monthToDate;
   const cost = lm ? `<span class="sep"></span><button class="stat hidden-stat" id="stCost" title="Azure Cost Management: everything billed for this account, ${esc(dayRange(lm))}${mtd ? `. This month so far (${esc(dayRange(mtd))}): ${esc(money(mtd.total, mtd.currency))}` : ""}. Open Insights for the breakdown."><b>${money(lm.total, lm.currency)}</b><span class="muted">billed in ${esc(monthName(lm.from))}</span><span class="tag">actual</span></button>`
@@ -1156,7 +1158,29 @@ function rescanDialog() {
 }
 
 // ============================================================ colors
-const tierColor = t => [C.file, C.t1, C.t2, C.t3, C.t4, C.file][t] ?? C.file;
+// Tiers read as temperature: Hot is warm, Cool blue, Cold ice, Archive (offline)
+// grey. Blobs without a tier (page and append blobs) and premium tiers are
+// hatched: they're outside the tier system, which a texture says to anyone.
+const tierColor = t => [C.nt, C.t1, C.t2, C.t3, C.t4, C.nt][t] ?? C.nt;
+const hatched = t => !(t >= 1 && t <= 4);
+const hatchCSS = () => `repeating-linear-gradient(135deg, ${C.nt} 0 3px, ${C.ntl} 3px 4px)`;
+// tierBg is a tier as a CSS background.
+const tierBg = t => (hatched(t) ? hatchCSS() : tierColor(t));
+// mixBar is a CSS background for a strip of a node's tiers, left to right.
+function mixBar(tb) {
+  const tot = tb.reduce((a, b) => a + b, 0) || 1;
+  let at = 0;
+  const stops = [1, 2, 3, 4, 0, 5].filter(t => tb[t] > 0).map(t => { const from = at; at += (tb[t] / tot) * 100; return `${hatched(t) ? C.ntl : tierColor(t)} ${from.toFixed(1)}% ${at.toFixed(1)}%`; });
+  return `linear-gradient(90deg, ${stops.join(", ")})`;
+}
+// tierPaint is how a treemap tile shows its tier in the Tier view: a colour,
+// "hatch" for no tier, or { mixed: tb } for a folder without a main tier.
+function tierPaint(n) {
+  if (!n.k && !n.agg && !n.dust) return hatched(n.t) ? "hatch" : tierColor(n.t);
+  const tb = n.k ? n.tb : n.p.tb, t = domTier(tb);
+  if (t >= 0) return hatched(t) ? "hatch" : tierColor(t);
+  return n.k ? { mixed: tb } : C.rest;
+}
 const ageIdx = mod => { if (!mod) return -1; const d = (S.meta.now - mod) / 86400; return d < 30 ? 0 : d < 90 ? 1 : d < 180 ? 2 : d < 365 ? 3 : d < 730 ? 4 : 5; };
 const ageColor = i => (i < 0 ? C.file : C["a" + Math.min(5, i + 1)]);
 function medianAge(ab) {
@@ -1182,6 +1206,12 @@ function mixColor(n) {
   if (S.mode === "age") { const a = medianAge(n.ab); return a >= 0 ? ageColor(a) : C.dirsmall; }
   return n.domExt === null || n.domExt === undefined ? C.dirsmall : S.selExt !== null ? (n.domExt === S.selExt ? C.s1 : C.dirsmall) : (S.topExts.includes(n.domExt) ? typeColor(n.domExt) : C.dirsmall);
 }
+// leafBg is a node's colour as a CSS background, for swatches beside names.
+function leafBg(n) {
+  if (S.mode !== "tier") return leafColor(n);
+  const p = tierPaint(n);
+  return p === "hatch" ? hatchCSS() : p.mixed ? `${mixBar(p.mixed)} bottom / 100% 35% no-repeat, ${C.dirsmall}` : p;
+}
 function leafColor(n) {
   if (n.dust) return mixColor(n.p);
   if (n.agg) { const c = mixColor(n.p); return c === C.dirsmall ? C.rest : c; } // likely the folder's main kind
@@ -1204,7 +1234,7 @@ function labelInk(fill) {
 function legendHTML() {
   const sw = (c, l) => `<span><i class="sw" style="background:${c}"></i>${esc(l)}</span>`;
   let h = "";
-  if (S.mode === "tier") h = [1, 2, 3, 4].map(i => sw(tierColor(i), TIERS[i])).join("") + sw(C.file, "No tier") + sw(C.dirsmall, "Mixed");
+  if (S.mode === "tier") h = [1, 2, 3, 4].map(i => sw(tierColor(i), TIERS[i])).join("") + sw(hatchCSS(), "No tier") + sw(`${mixBar([0, 3, 2, 0, 1, 0])} bottom / 100% 35% no-repeat, ${C.dirsmall}`, "Mixed: its tiers along the bottom");
   else if (S.mode === "age") h = ["< 30 days", "1–3 months", "3–6 months", "6–12 months", "> 1 year"].map((l, i) => sw(C["a" + (i + 1)], l)).join("") + `<span class="faint">by last modified</span>`;
   else h = (S.selExt !== null ? [sw(C.s1, S.selExt ? "." + S.selExt : "No extension")] : S.topExts.map((e, i) => sw(C["s" + (i + 1)], e ? "." + e : "No extension"))).join("") + sw(C.file, "Other types") + sw(C.dirsmall, "Mixed folders");
   return h + sw(C.rest, "Summed small blobs, mixed");
@@ -1230,8 +1260,8 @@ function rowHTML(n, i) {
   const p = n.p ? pct(n.s, n.p.s) : 100;
   const sc = shortcutOf(n);
   const tw = n.k && n.k.length ? `<span class="tw">${ic(n.open ? "down" : "right")}</span>` : `<span class="tw"></span>`;
-  const icon = n.kind === 0 ? ic("db", "fd") : n.kind === 1 ? ic("box", "fd") : n.k ? ic("folder", "fd") : n.agg ? ic("more") : `<i class="sw" style="background:${leafColor(n)}"></i>`;
-  const mix = n.k ? `<span class="mix">${[1, 2, 3, 4, 0, 5].filter(t => n.tb[t] > 0).map(t => `<i style="width:${pct(n.tb[t], n.s)}%;background:${tierColor(t)}"></i>`).join("")}</span>`
+  const icon = n.kind === 0 ? ic("db", "fd") : n.kind === 1 ? ic("box", "fd") : n.k ? ic("folder", "fd") : n.agg ? ic("more") : `<i class="sw" style="background:${leafBg(n)}"></i>`;
+  const mix = n.k ? `<span class="mix">${[1, 2, 3, 4, 0, 5].filter(t => n.tb[t] > 0).map(t => `<i style="width:${pct(n.tb[t], n.s)}%;background:${tierBg(t)}"></i>`).join("")}</span>`
     : n.agg ? "" : `<span class="pill" style="margin-left:auto">${TIERS[n.t] || "—"}</span>`;
   return `<div class="row cols${n === S.sel ? " sel" : ""}${n.agg ? " agg" : ""}" data-i="${i}">
     <span class="nm" style="padding-left:${n.d * 16}px">${tw}${icon}<span class="tx">${esc(nodeName(n))}</span>${isDeltaNode(n) ? `<span class="tag">Delta</span>` : ""}${sc ? `<span class="tag" title="Shortcut to ${esc(sc.target)}: its data lives there, so it isn't scanned">shortcut</span>` : ""}${n.f ? `<span class="warn" title="Listing failed: incomplete">${ic("alert")}</span>` : ""}</span>
@@ -1393,16 +1423,53 @@ function draw() {
       if (r.hdr) { ctx.fillStyle = C.ink2; ctx.fillText(fit(ctx, nodeName(n) + "   " + fmtBytes(n.s), r.w - 12), r.x + 6, r.y + 5); }
       continue;
     }
-    const fill = leafColor(n), g = r.w >= 5 && r.h >= 5 ? 1 : 0;
-    ctx.fillStyle = fill;
-    if (r.w > 14 && r.h > 14) { ctx.beginPath(); ctx.roundRect(r.x + g, r.y + g, r.w - 2 * g, r.h - 2 * g, 3); ctx.fill(); }
-    else ctx.fillRect(r.x + g, r.y + g, r.w - 2 * g, r.h - 2 * g);
+    const paint = S.mode === "tier" ? tierPaint(n) : leafColor(n), g = r.w >= 5 && r.h >= 5 ? 1 : 0;
+    const fill = paint === "hatch" ? C.nt : paint.mixed ? C.dirsmall : paint;
+    ctx.fillStyle = paint === "hatch" ? hatchFill(ctx) : fill;
+    const x = r.x + g, y = r.y + g, w = r.w - 2 * g, h = r.h - 2 * g;
+    if (r.w > 14 && r.h > 14) { ctx.beginPath(); ctx.roundRect(x, y, w, h, 3); ctx.fill(); }
+    else ctx.fillRect(x, y, w, h);
+    if (paint.mixed && w > 6 && h > 10) drawMixBar(ctx, paint.mixed, x, y, w, h);
+    if (w > 6 && h > 6 && (paint === "hatch" || lum(fill) > 0.7) && S.mode === "tier") { // pale tiles keep an edge
+      ctx.strokeStyle = C.frame; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    }
     if (r.w > 46 && r.h > 18) {
       ctx.fillStyle = labelInk(fill);
       ctx.fillText(fit(ctx, nodeName(n), r.w - 10), r.x + 5, r.y + 4);
       if (r.h > 34) { ctx.globalAlpha = 0.8; ctx.fillText(fit(ctx, fmtBytes(n.s), r.w - 10), r.x + 5, r.y + 18); ctx.globalAlpha = 1; }
     }
   }
+}
+// hatchFill is the No-tier texture for the treemap: diagonal lines.
+function hatchFill(ctx) {
+  if (!hatchPattern) {
+    const c = document.createElement("canvas");
+    c.width = c.height = Math.round(6 * dpr);
+    const x = c.getContext("2d");
+    x.fillStyle = C.nt; x.fillRect(0, 0, c.width, c.height);
+    x.strokeStyle = C.ntl; x.lineWidth = Math.max(1, dpr);
+    x.beginPath();
+    for (const o of [-c.width, 0, c.width]) { x.moveTo(o, c.height); x.lineTo(o + c.width, 0); }
+    x.stroke();
+    hatchPattern = ctx.createPattern(c, "repeat");
+    hatchPattern.setTransform(new DOMMatrix([1 / dpr, 0, 0, 1 / dpr, 0, 0]));
+  }
+  return hatchPattern;
+}
+// drawMixBar shows a mixed folder's tiers along the bottom of its tile.
+function drawMixBar(ctx, tb, x, y, w, h) {
+  const bh = Math.max(3, Math.min(8, Math.round(h * 0.18))), tot = tb.reduce((a, b) => a + b, 0) || 1;
+  let at = x;
+  ctx.save();
+  if (w > 14 && h > 14) { ctx.beginPath(); ctx.roundRect(x, y, w, h, 3); ctx.clip(); }
+  for (const t of [1, 2, 3, 4, 0, 5]) {
+    if (!(tb[t] > 0)) continue;
+    const sw = (tb[t] / tot) * w;
+    ctx.fillStyle = hatched(t) ? hatchFill(ctx) : tierColor(t);
+    ctx.fillRect(at, y + h - bh, sw, bh);
+    at += sw;
+  }
+  ctx.restore();
 }
 function drawOverlay() {
   const ov = $("#ov");
@@ -1462,6 +1529,7 @@ function resizeMap() {
   if (!box || S.tab !== "explorer") return;
   const b = box.getBoundingClientRect();
   dpr = window.devicePixelRatio || 1;
+  hatchPattern = null; // drawn for this pixel density
   W = Math.floor(b.width); H = Math.floor(b.height);
   for (const c of [$("#map"), $("#ov")]) { c.width = Math.max(1, W * dpr); c.height = Math.max(1, H * dpr); }
   layout(); draw(); drawOverlay(); renderCrumbs();
@@ -1534,7 +1602,7 @@ function fileFacts(n) {
     <div id="propSecs">${LIVE ? `<div class="sec empty"><span class="spinner"></span>Reading properties…</div>` : ""}</div>`;
 }
 function tierBars(tb, total) {
-  return [1, 2, 3, 4, 0, 5].filter(i => tb[i] > 0).map(i => `<div class="hbar"><span>${TIERS[i]}</span><span class="track"><i style="width:${pct(tb[i], total)}%;background:${tierColor(i)}"></i></span><span class="v">${fmtBytes(tb[i])}</span></div>`).join("");
+  return [1, 2, 3, 4, 0, 5].filter(i => tb[i] > 0).map(i => `<div class="hbar"><span>${TIERS[i]}</span><span class="track"><i style="width:${pct(tb[i], total)}%;background:${tierBg(i)}"></i></span><span class="v">${fmtBytes(tb[i])}</span></div>`).join("");
 }
 function ageBars(ab, total) {
   return ab.map((v, i) => `<div class="hbar"><span>${esc(S.meta.ageLabels ? S.meta.ageLabels[i] : AGE_SHORT[i])}</span><span class="track"><i style="width:${pct(v, total)}%;background:${C["a" + Math.min(5, i + 1)]}"></i></span><span class="v">${fmtBytes(v)}</span></div>`).join("");
@@ -1555,7 +1623,7 @@ function folderBody(n) {
     ${n.s > 0 ? `<div class="sec"><h4>${ic("layers")}Access tiers</h4>${tierBars(n.tb, n.s)}</div>
     <div class="sec"><h4>${ic("clock")}Age (last modified)</h4>${ageBars(n.ab, n.s)}</div>` : ""}
     ${sum(n.v) > 0 ? `<div class="sec"><h4>${ic("alert")}Hidden data here</h4>${hiddenRows(n)}</div>` : ""}
-    ${kids.length ? `<div class="sec"><h4>${ic("list")}Largest items</h4><div class="minilist">${kids.map(k => `<div data-pick="${(n.k || []).indexOf(k)}">${k.k ? ic("folder") : `<i class="sw" style="background:${leafColor(k)}"></i>`}<span class="tx">${esc(nodeName(k))}</span><span class="muted">${fmtBytes(k.s)}</span></div>`).join("")}</div></div>` : ""}
+    ${kids.length ? `<div class="sec"><h4>${ic("list")}Largest items</h4><div class="minilist">${kids.map(k => `<div data-pick="${(n.k || []).indexOf(k)}">${k.k ? ic("folder") : `<i class="sw" style="background:${leafBg(k)}"></i>`}<span class="tx">${esc(nodeName(k))}</span><span class="muted">${fmtBytes(k.s)}</span></div>`).join("")}</div></div>` : ""}
     <div id="propSecs"></div>`;
 }
 document.addEventListener("click", e => {
@@ -2579,7 +2647,7 @@ function renderFileRows() {
   for (let i = a; i < b; i++) {
     const it = items[i], k = it.cont + "\0" + it.path, name = it.path.split("/").pop(), dir = it.path.slice(0, Math.max(0, it.path.length - name.length - 1)), folder = dir ? it.cont + "/" + dir : it.cont;
     html += `<div class="row fcols${S.selHit === k ? " sel" : ""}" data-i="${i}"><span>${LIVE && !it.flags ? `<input type="checkbox" ${S.fsel.has(k) ? "checked" : ""}>` : ""}</span>
-      <span class="nm"><i class="sw" style="background:${S.mode === "tier" ? tierColor(it.tier) : S.mode === "age" ? ageColor(ageIdx(it.mod)) : typeColor(extOf(name))}"></i><span class="tx" title="${esc(name)}">${esc(name)}</span>${it.flags ? `<span class="pill">${it.flags & 1 ? "soft-deleted" : it.flags & 4 ? "snapshot" : "version"}</span>` : ""}</span>
+      <span class="nm"><i class="sw" style="background:${S.mode === "tier" ? tierBg(it.tier) : S.mode === "age" ? ageColor(ageIdx(it.mod)) : typeColor(extOf(name))}"></i><span class="tx" title="${esc(name)}">${esc(name)}</span>${it.flags ? `<span class="pill">${it.flags & 1 ? "soft-deleted" : it.flags & 4 ? "snapshot" : "version"}</span>` : ""}</span>
       <span class="tx muted" style="overflow:hidden;text-overflow:ellipsis" title="${esc(folder)}">${esc(folder)}</span>
       <span class="num">${fmtBytes(it.size)}</span><span class="num muted">${esc(fmtDate(it.mod))}</span><span><span class="pill">${TIERS[it.tier] || "—"}</span></span><span class="muted">${esc(extOf(name) || "—")}</span></div>`;
   }
@@ -3034,7 +3102,7 @@ function renderInsights() {
   const hg = hiddenGap(), billedBytes = hg ? hg.mon.bytes : r.s;
   if (pr) cost = `<div class="lead">${money(monthlyCost(r.tb) + (hg ? hiddenCost(hg) : 0), cur)}<span class="muted" style="font-size:14px;font-weight:500"> / month</span></div>
       <p>List price for ${fmtBytes(billedBytes)} ${hg ? "as Azure Monitor counts it, hidden data included," : "stored"} in ${esc(pr.region)} (${esc(pr.redundancy)}, ${esc(pr.product)}). Excludes transactions and data transfer.</p>
-      ${[1, 2, 3, 4, 0].filter(t => r.tb[t] > 0).map(t => `<div class="hbar"><span title="${t === 0 ? "Blobs without a tier (such as page blobs) are priced at the Hot rate" : ""}">${TIERS[t]}${t === 0 ? "*" : ""}</span><span class="track"><i style="width:${pct(r.tb[t], billedBytes)}%;background:${tierColor(t)}"></i></span><span class="v">${money((r.tb[t] / 2 ** 30) * rt[t], cur)}</span></div>`).join("")}
+      ${[1, 2, 3, 4, 0].filter(t => r.tb[t] > 0).map(t => `<div class="hbar"><span title="${t === 0 ? "Blobs without a tier (such as page blobs) are priced at the Hot rate" : ""}">${TIERS[t]}${t === 0 ? "*" : ""}</span><span class="track"><i style="width:${pct(r.tb[t], billedBytes)}%;background:${tierBg(t)}"></i></span><span class="v">${money((r.tb[t] / 2 ** 30) * rt[t], cur)}</span></div>`).join("")}
       ${hg ? `<div class="hbar"><span title="Billed but not in listings, priced at the scanned data's average rate">Hidden</span><span class="track"><i style="width:${pct(hg.gap, billedBytes)}%;background:var(--warning)"></i></span><span class="v">${money(hiddenCost(hg), cur)}</span></div>` : ""}`;
   else if (S.prices && S.prices.needRegion || S.prices && S.prices.error) cost = `<p>${S.prices.error ? esc(S.prices.error) : "Pick the account's region to estimate costs."}</p><select class="input" id="prRegion" style="width:auto"><option value="">Region…</option>${(S.prices.regions || []).map(x => `<option>${esc(x)}</option>`).join("")}</select>`;
   else cost = LIVE ? `<div class="empty"><span class="spinner"></span>Fetching list prices…</div>` : `<p>Open this account in Wastegate to estimate costs.</p>`;
@@ -3275,7 +3343,15 @@ document.addEventListener("keydown", e => {
   if (e.key === "Delete" && WR() && S.sel && S.sel.kind !== 0 && !S.sel.agg) { e.preventDefault(); act("delete", [S.sel]); }
   if (e.key === " " && !typing && LIVE && S.screen === "main" && S.sel && S.sel.kind === 3 && !S.sel.agg && !document.querySelector(".backdrop")) { e.preventDefault(); previewDialog(S.sel); }
 });
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { readColors(); inkCache.clear(); if (S.screen === "main") { draw(); drawOverlay(); renderTree(); renderCrumbs(); } });
+// A theme change repaints everything that holds colours: the treemap, the strip,
+// the list, the details, and the tab showing.
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  readColors(); inkCache.clear();
+  if (S.screen !== "main") return;
+  draw(); drawOverlay(); renderTree(); renderCrumbs(); renderStrip(); renderDetails();
+  if (S.tab === "files") renderFiles();
+  if (S.tab === "insights") renderInsights();
+});
 
 // ============================================================ boot
 if (LIVE) {
