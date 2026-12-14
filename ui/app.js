@@ -512,10 +512,10 @@ async function loadAccounts(refresh) {
 function renderPicker() {
   if (LIVE && !S.savedAccts) api("/api/saved?accounts=1").then(m => { S.savedAccts = m || {}; renderAccList(); }, () => { S.savedAccts = {}; });
   app.innerHTML = topBar() + `<div class="screen"><div class="screen-in">
+    <div class="src-switch" id="pickSrc" role="group" aria-label="What to list"></div>
     <div class="picker-head" id="pickHead"></div>
     <div id="pickDirs"></div>
     <div class="picker-tools">
-      <div class="seg" id="pickSrc"><button data-s="storage">Storage accounts</button><button data-s="fabric">Fabric</button></div>
       <div class="search">${ic("search")}<input class="input" id="accQ" placeholder="${S.pickSrc === "fabric" ? "Search workspaces and items" : "Search by name, resource group, subscription, region or tag"}" value="${esc(S.accQuery)}"></div>
       <span class="stor-only"><select class="input" id="accSub" style="width:auto"></select></span>
       <div class="seg stor-only" id="accKind"><button data-k="">All</button><button data-k="dl">Data Lake</button><button data-k="blob">Blob</button></div>
@@ -538,15 +538,44 @@ function renderPicker() {
   $("#accSort").onchange = e => { S.accSort = e.target.value; renderAccList(); };
   $$("#accKind button").forEach(b => { b.classList.toggle("on", b.dataset.k === S.accKind); b.onclick = () => { S.accKind = b.dataset.k; $$("#accKind button").forEach(x => x.classList.toggle("on", x === b)); renderAccList(); }; });
   $("#accRefresh").onclick = () => { if (S.pickSrc === "fabric") { S.fab = null; loadFabric(true); renderAccList(); return; } S.accounts = null; renderAccList(); loadAccounts(true); };
-  const srcUI = () => { $$("#pickSrc button").forEach(x => x.classList.toggle("on", x.dataset.s === (S.pickSrc || "storage"))); $$(".stor-only").forEach(x => (x.style.display = S.pickSrc === "fabric" ? "none" : "")); $("#accQ").placeholder = S.pickSrc === "fabric" ? "Search workspaces and items" : "Search by name, resource group, subscription, region or tag"; };
-  $$("#pickSrc button").forEach(b => (b.onclick = () => { S.pickSrc = b.dataset.s; srcUI(); renderPickerHead(); renderAccList(); }));
-  srcUI();
+  applySrc();
   $("#accManual").onclick = () => scanDialog(null);
   renderAccList();
+}
+// The two things the picker lists, as Wastegate draws them: a storage stack
+// in Azure blue, and layered bands in Fabric teal. (Microsoft's own icons are
+// licensed for diagrams, training and documentation, not for use in apps.)
+const SRC_ICONS = {
+  storage: `<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 8v16c0 2.2 4.9 4 11 4s11-1.8 11-4V8" fill="#0f6cbd"/><path d="M5 13.5c0 2.2 4.9 4 11 4s11-1.8 11-4M5 19c0 2.2 4.9 4 11 4s11-1.8 11-4" fill="none" stroke="#8cc8f6" stroke-width="1.5"/><ellipse cx="16" cy="8" rx="11" ry="4" fill="#59aef0"/></svg>`,
+  fabric: `<svg viewBox="0 0 32 32" aria-hidden="true"><g transform="skewX(-12) translate(4 0)"><rect x="6" y="4" width="20" height="7" rx="2" fill="#0b6a5b"/><rect x="6" y="12.5" width="14" height="7" rx="2" fill="#13a387"/><rect x="6" y="21" width="7" height="7" rx="2" fill="#4fd8b8"/></g></svg>`,
+};
+// applySrc shows what belongs to the source picked: its toolbar and search hint.
+function applySrc() {
+  $$(".stor-only").forEach(x => (x.style.display = S.pickSrc === "fabric" ? "none" : ""));
+  if ($("#accQ")) $("#accQ").placeholder = S.pickSrc === "fabric" ? "Search workspaces and items" : "Search by name, resource group, subscription, region, directory or tag";
+  renderSrcSwitch();
+}
+// renderSrcSwitch draws the switch between storage accounts and Fabric, with what each holds.
+function renderSrcSwitch() {
+  const box = $("#pickSrc");
+  if (!box) return;
+  const cur = S.pickSrc === "fabric" ? "fabric" : "storage", list = S.accounts, ws = S.fab && S.fab.ws;
+  const sub = {
+    storage: list ? `${fmtInt(list.length)} account${list.length === 1 ? "" : "s"}` : "Azure Storage and Data Lake",
+    fabric: ws ? `${fmtInt(ws.length)} workspace${ws.length === 1 ? "" : "s"} · OneLake, read-only` : "OneLake, read-only",
+  };
+  box.innerHTML = [["storage", "Storage accounts"], ["fabric", "Microsoft Fabric"]].map(([s, name]) =>
+    `<button type="button" class="src${s === cur ? " on" : ""}" data-s="${s}" aria-pressed="${s === cur}"><span class="src-ic">${SRC_ICONS[s]}</span><span><b>${name}</b><small>${esc(sub[s])}</small></span></button>`).join("");
+  $$("button", box).forEach(b => (b.onclick = () => {
+    if ((S.pickSrc === "fabric" ? "fabric" : "storage") === b.dataset.s) return;
+    S.pickSrc = b.dataset.s;
+    applySrc(); renderPickerHead(); renderAccList();
+  }));
 }
 function renderPickerHead() {
   const h = $("#pickHead");
   if (!h) return;
+  renderSrcSwitch();
   const a = S.st.auth, list = S.accounts || [];
   const subs = new Set(list.map(x => x.subscription));
   const back = S.root && S.st.conn ? `<button class="btn" id="pickBack">${ic("left")}Back to ${esc(openName(S.st.conn))}</button>` : "";
@@ -556,9 +585,9 @@ function renderPickerHead() {
   const still = loading ? ` <span class="faint" style="white-space:nowrap"><span class="spinner"></span> Still listing ${fmtInt(loading)} ${loading === 1 ? "directory" : "directories"}…</span>` : "";
   if (S.pickSrc === "fabric") {
     const ws = (S.fab && S.fab.ws) || [];
-    h.innerHTML = `<div class="hero" style="flex:1"><h1>Microsoft Fabric</h1><p>${a.identity ? `Signed in as <b>${esc(a.identity.name)}</b>. ` : ""}${ws.length ? `${fmtInt(ws.length)} workspaces${across}, ${fmtInt(ws.filter(w => w.capacityId).length)} on a Fabric capacity.${still}` : ""}</p></div>${back}`;
+    h.innerHTML = `<div class="hero" style="flex:1"><p>${a.identity ? `Signed in as <b>${esc(a.identity.name)}</b>. ` : ""}${ws.length ? `${fmtInt(ws.length)} workspaces${across}, ${fmtInt(ws.filter(w => w.capacityId).length)} on a Fabric capacity.${still}` : ""}</p></div>${back}`;
   } else {
-    h.innerHTML = `<div class="hero" style="flex:1"><h1>Storage accounts</h1><p>${a.identity ? `Signed in as <b>${esc(a.identity.name)}</b> with ${esc(a.methodName)}. ` : a.signingIn ? "Signing in… " : ""}${S.accounts ? `${fmtInt(list.length)} accounts in ${fmtInt(subs.size)} subscription${subs.size === 1 ? "" : "s"}${across}.${still}` : ""}</p></div>${back}`;
+    h.innerHTML = `<div class="hero" style="flex:1"><p>${a.identity ? `Signed in as <b>${esc(a.identity.name)}</b> with ${esc(a.methodName)}. ` : a.signingIn ? "Signing in… " : ""}${S.accounts ? `${fmtInt(list.length)} accounts in ${fmtInt(subs.size)} subscription${subs.size === 1 ? "" : "s"}${across}.${still}` : ""}</p></div>${back}`;
   }
   if ($("#pickBack")) $("#pickBack").onclick = () => go("main");
   if ($("#dirToggle")) $("#dirToggle").onclick = () => { S.dirOpen = !S.dirOpen; renderPickerHead(); };
