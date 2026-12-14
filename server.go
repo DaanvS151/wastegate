@@ -44,6 +44,9 @@ type app struct {
 	cred        azcore.TokenCredential
 	ident       *identity
 	arm         *armClient
+	costs       *costService           // billed costs: kept on disk, asked for sparingly
+	costClient  *armClient             // Resource Manager without automatic retries, for Cost Management
+	costCred    azcore.TokenCredential // the credential costClient was made with
 	fabric      *armClient             // the Fabric REST API, made on first use
 	fabricCred  azcore.TokenCredential // the credential fabric was made with
 	fabricData  fabricCache
@@ -631,16 +634,26 @@ func (a *app) apiSavedForget(w http.ResponseWriter, r *http.Request) {
 // apiCosts returns an account's billed cost from Azure Cost Management.
 func (a *app) apiCosts(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
-	a.mu.RLock()
-	arm := a.arm
-	a.mu.RUnlock()
-	if arm == nil || id == "" {
+	a.mu.Lock()
+	if a.costs == nil {
+		path := "" // figures are kept on disk only when scans are
+		if a.cfg.settings().keepScans() {
+			path = filepath.Join(scansDir(), "costs.json")
+		}
+		a.costs = newCostService(path)
+	}
+	if a.cred != nil && (a.costClient == nil || a.costCred != a.cred) {
+		a.costClient, a.costCred = newCostClient(a.cred), a.cred
+	}
+	svc, client, arm := a.costs, a.costClient, a.arm
+	a.mu.Unlock()
+	if arm == nil || client == nil || id == "" {
 		writeJSONResp(w, costReport{Error: "Billed costs need a Microsoft Entra ID sign-in."})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	writeJSONResp(w, arm.accountCosts(ctx, id, time.Now()))
+	writeJSONResp(w, svc.get(ctx, client, id, time.Now()))
 }
 
 // ---------- connect and scan ----------

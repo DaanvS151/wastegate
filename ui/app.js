@@ -2617,7 +2617,8 @@ function billedCard(tag) {
     <table class="recon"><thead><tr><th></th><th class="num">${esc(monthName(lm.from))}</th><th class="num">Share</th>${mtd ? `<th class="num">This month so far</th>` : ""}</tr></thead><tbody>
     ${groups.map(g => `<tr><td><details class="meters"><summary>${esc(g.name)}</summary>${g.rows.sort((a, b) => b.cost - a.cost).map(r => `<div><span>${esc(r.meter)}</span><span class="faint">${esc(qty(r))}</span><span class="num">${money(r.cost, lm.currency)}</span></div>`).join("")}</details></td><td class="num">${money(g.cost, lm.currency)}</td><td class="num">${fmtPct(pct(g.cost, lm.total))}</td>${mtd ? `<td class="num">${money(gm.get(g.name) || 0, mtd.currency)}</td>` : ""}</tr>`).join("")}
     </tbody></table>
-    <p class="faint">As Azure bills it, in the billing currency. Cost data reaches Cost Management a few hours late, so the last day or so may be missing.</p></div>`;
+    ${c.stale ? `<div class="callout">${ic("info")}<span>${esc(c.error || "")} These figures are from ${esc(fmtDate(Date.parse(c.fetched) / 1000))}.</span></div>` : ""}
+    <p class="faint">As Azure bills it, in the billing currency. Cost data reaches Cost Management a few hours late, so the last day or so may be missing. ${c.fetched ? `Read from Cost Management ${esc(ago(Date.parse(c.fetched) / 1000))}; Wastegate asks again after 6 hours.` : ""}</p></div>`;
 }
 
 // ---------- data health (diagnostics from the listing) ----------
