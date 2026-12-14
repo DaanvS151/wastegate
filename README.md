@@ -90,7 +90,11 @@ The only dependencies are the Azure SDK's `azcore` and `azidentity`. Everything 
 
 ### Pick what to scan
 
-- **Storage accounts.** One Resource Graph query finds every storage account across your subscriptions. Search by name, resource group, subscription, region or tag, and filter by Data Lake vs Blob. Each row shows its size and blob count from Azure Monitor.
+- **Storage accounts.** One Resource Graph query per directory finds every storage account across your subscriptions. Search by name, resource group, subscription, region, directory or tag, and filter by Data Lake vs Blob. Each row shows its size and blob count from Azure Monitor.
+- **Every directory you belong to.** A Microsoft Entra ID token is for one directory (tenant) at a time, and many people are in several: their own, and their clients' as guests. After you sign in, Wastegate asks Azure which directories you belong to and lists storage accounts and Fabric workspaces in all of them, each with a token from its own directory. Every later call about an account or a workspace uses its directory's token too.
+  - Your own directory's accounts show at once; the others' appear as they're listed.
+  - Listing never opens a sign-in window. A directory that wants you to sign in (its own multifactor rule, say) shows a **Sign in** button with a browser or device-code sign-in, or the command to run with the Azure CLI or PowerShell.
+  - Entering a tenant ID under **Advanced** signs in to that directory alone.
 - **All accounts at a glance:** above the list, the total size and blob count of every account, Data Lake vs Blob, and the biggest accounts with their share.
 - **Microsoft Fabric.** The **Fabric** tab lists your workspaces on a Fabric capacity, with its region, and their Lakehouses, Warehouses, KQL databases, mirrored databases and Data Agents. Scan one item or a whole workspace from OneLake, read-only. Browsing, preview, Delta analysis and downloads work as for any storage account, priced at OneLake list prices.
   - Scans use the workspace's regional OneLake endpoint. They list folders through the Data Lake API, because OneLake's Blob API can't list by folder.
@@ -230,19 +234,21 @@ Every number says where it comes from: **measured** (listed or billed), **estima
 
 | Method | Reaches | Notes |
 |---|---|---|
-| Azure CLI | every account and workspace you can see | uses `az login` |
-| Browser sign-in | every account | opens your browser |
-| Device code | every account | for another device or a remote session |
-| Azure PowerShell / Developer CLI | every account | `Connect-AzAccount` / `azd auth login` |
+| Azure CLI | every account and workspace you can see, in every directory | uses `az login` |
+| Browser sign-in | every account, in every directory | opens your browser; work or school accounts |
+| Device code | every account, in every directory | for another device or a remote session |
+| Azure PowerShell / Developer CLI | every account, in every directory | `Connect-AzAccount` / `azd auth login` |
 | Service principal (secret or certificate) | every account it can see | tenant, client ID and secret or certificate |
 | Managed identity | every account it can see | on Azure VMs and services |
 | Environment variables | every account it can see | `--method env`, command line only |
-| Automatic | every account | DefaultAzureCredential: environment, then the above |
+| Automatic | every account, in every directory | DefaultAzureCredential: environment, then the above |
 | Account key | one account | full access |
 | SAS token or SAS URL | one account or container | scoped and time-limited |
 | Connection string | one account | key or SAS; `UseDevelopmentStorage=true` for Azurite |
 
 Microsoft Fabric, the account list, Azure Monitor, costs, lifecycle rules and Traffic need a Microsoft Entra ID sign-in (the first eight methods).
+
+A tenant ID makes any sign-in reach that directory alone. A personal Microsoft account needs one: the ID of the directory it was added to. Service principals and managed identities live in one directory.
 
 **Roles:**
 - Scanning, preview and download need **Storage Blob Data Reader** on the account or container.
@@ -312,6 +318,9 @@ Folders keep their largest 1,000 blobs by name (`--top-files`), and smaller ones
 - **Delta:**
   - Checkpoints compressed with ZSTD can't be read yet (Snappy, gzip, LZ4 and uncompressed can), and those tables say so.
   - A table's log is read as of the scan: if the table changed since, its numbers describe the scan.
+- **Directories:**
+  - With the Azure CLI, each directory's token takes the CLI a few seconds, one at a time, so other directories appear a few seconds apart. A browser or device-code sign-in gets them in a moment.
+  - A guest without Fabric access in a directory sees "Fabric doesn't let you in here" for it.
 - **Fabric:**
   - Capacities the Fabric API doesn't list (trial capacities) get their region from the workspace.
   - OneLake shortcuts are listed by Fabric only for the item types that have them.
@@ -327,6 +336,7 @@ Folders keep their largest 1,000 blobs by name (`--top-files`), and smaller ones
 | `main.go` | command line, app window, report mode |
 | `server.go` | the local web server, sign-in, connections, scans, settings |
 | `auth.go` | Entra ID sign-in, Resource Manager, account list, Azure Monitor, list prices |
+| `directories.go` | every directory of a sign-in: discovery, tokens per directory, listing, signing in to one more |
 | `storage.go`, `xmlfast.go`, `limiter.go` | the Blob REST client, its listing parser, adaptive concurrency |
 | `scan.go`, `index.go`, `persist.go` | the scanner, the on-disk blob index, saved scans |
 | `ops.go`, `edit.go`, `upload.go`, `preview.go` | downloads, tier changes and deletes; editing; uploads; previews |

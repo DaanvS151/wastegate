@@ -334,8 +334,9 @@ func (a *armClient) applyLifecycle(ctx context.Context, id string, rules []lcRul
 
 func (a *app) apiLifecycle(w http.ResponseWriter, r *http.Request) {
 	a.mu.RLock()
-	conn, arm := a.conn, a.arm
+	conn := a.conn
 	a.mu.RUnlock()
+	arm := a.armOf(conn)
 	out := map[string]any{}
 	if conn != nil {
 		out["svc"] = conn.Svc
@@ -387,8 +388,9 @@ func (a *app) apiLifecycleApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.mu.RLock()
-	conn, arm := a.conn, a.arm
+	conn := a.conn
 	a.mu.RUnlock()
+	arm := a.armOf(conn)
 	if arm == nil || conn == nil || conn.Info == nil {
 		fail(w, 400, errors.New("applying lifecycle rules needs a Microsoft Entra ID sign-in"))
 		return

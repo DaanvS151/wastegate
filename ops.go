@@ -1004,9 +1004,8 @@ func (a *app) apiProps(w http.ResponseWriter, r *http.Request) {
 		out["url"] = c.base
 		a.mu.RLock()
 		out["info"], out["svc"], out["sku"], out["kind"], out["hns"] = conn.Info, conn.Svc, conn.SKU, conn.Kind, conn.HNS
-		arm := a.arm
 		a.mu.RUnlock()
-		if arm != nil && conn.Info != nil {
+		if arm := a.armOf(conn); arm != nil {
 			try("capacity", func() (any, error) { return arm.capacity(ctx, conn.Info.ID) })
 		}
 		try("service", func() (any, error) { return c.serviceProps(ctx) })

@@ -27,11 +27,10 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
-	azruntime "github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
-var version = "0.5.4"
+var version = "0.5.5"
 
 const usage = `Wastegate %s: see and manage what takes up space in Azure Storage and Microsoft Fabric OneLake.
 
@@ -360,7 +359,7 @@ func runReport(argv []string) error {
 			if err != nil {
 				return fmt.Errorf("could not sign in (%s): %v", methodNames[spec.Method], firstLine(err.Error()))
 			}
-			auth = azruntime.NewBearerTokenPolicy(cred, []string{storageScope}, nil)
+			auth = storageAuth(cred, "") // an account in another directory names it in its first reply
 		}
 	}
 	include, err := parseInclude(o.include)
