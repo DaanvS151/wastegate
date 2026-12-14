@@ -704,8 +704,10 @@ func (a *app) apiCosts(w http.ResponseWriter, r *http.Request) {
 	svc, arm := a.costs, a.arm
 	a.mu.Unlock()
 	var client *armClient
+	dir := ""
 	if arm != nil && id != "" {
-		client = a.clientFor("cost", a.tenantOf(id))
+		dir = a.foreign(a.tenantOf(id))
+		client = a.clientFor("cost", dir)
 	}
 	if arm == nil || client == nil || id == "" {
 		writeJSONResp(w, costReport{Error: "Billed costs need a Microsoft Entra ID sign-in."})
@@ -713,7 +715,7 @@ func (a *app) apiCosts(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	writeJSONResp(w, svc.get(ctx, client, id, time.Now()))
+	writeJSONResp(w, svc.get(ctx, client, id, dir, time.Now()))
 }
 
 // ---------- connect and scan ----------

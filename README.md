@@ -309,7 +309,7 @@ Folders keep their largest 1,000 blobs by name (`--top-files`), and smaller ones
   - Billed costs come from Cost Management and need a sign-in that can read them. Cost Management data arrives a few hours late; Azure Monitor capacity about once a day.
 - **Gentle on Azure's limits:**
   - Cost Management throttles hard. Wastegate asks it at most once per account every 6 hours, with one query for last month and this month together, and keeps the figures on disk with saved scans. Callers asking at the same time share that query.
-  - Wastegate never retries a Cost Management query on its own. When Cost Management says to wait, nothing is sent until then, and the last figures are shown with their time.
+  - Wastegate never retries a failed Cost Management query at once. When Cost Management says to wait, nothing is sent to that directory until then, and the last figures are shown with their time. Its limits are per directory, so one directory's wait doesn't hold up another's. An account that's still open asks once more when the wait is over; being told to wait again doubles the wait, up to an hour.
   - Azure Monitor capacity, which the account list shows for every account, is kept on disk for an hour, so a restart doesn't ask again.
 - **Data Lake accounts:**
   - A deleted folder keeps its contents soft-deleted, but listings show only the folder. The reconciliation shows that as an unexplained difference.

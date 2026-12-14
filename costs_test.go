@@ -21,6 +21,8 @@ type fakeCostManagement struct {
 	throttle atomic.Bool
 	forbid   atomic.Bool
 	usage    bool // answer with UsageDate (yyyymmdd) instead of BillingMonth
+
+	waitHeader, waitSecs string // the limit a 429 names, and its wait
 }
 
 func (f *fakeCostManagement) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -34,7 +36,11 @@ func (f *fakeCostManagement) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f.throttle.Load() {
-		w.Header().Set("x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after", "120")
+		h, v := "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after", "120"
+		if f.waitHeader != "" {
+			h, v = f.waitHeader, f.waitSecs
+		}
+		w.Header().Set(h, v)
 		http.Error(w, `{"error":{"code":"429","message":"Too many requests"}}`, 429)
 		return
 	}
@@ -88,7 +94,7 @@ func TestCostsAskSparingly(t *testing.T) {
 	ctx := context.Background()
 
 	s := newCostService(path)
-	r := s.get(ctx, client, testAcct, now)
+	r := s.get(ctx, client, testAcct, "", now)
 	if r.Error != "" || f.calls.Load() != 1 {
 		t.Fatalf("first read: %q, %d queries (want 1)", r.Error, f.calls.Load())
 	}
@@ -96,15 +102,15 @@ func TestCostsAskSparingly(t *testing.T) {
 		t.Errorf("months: last %+v, this %+v", r.LastMonth, r.MonthToDate)
 	}
 	// Kept: no query within the time to keep, in this run or the next.
-	s.get(ctx, client, testAcct, now.Add(5*time.Hour))
-	if newCostService(path).get(ctx, client, testAcct, now.Add(time.Hour)); f.calls.Load() != 1 {
+	s.get(ctx, client, testAcct, "", now.Add(5*time.Hour))
+	if newCostService(path).get(ctx, client, testAcct, "", now.Add(time.Hour)); f.calls.Load() != 1 {
 		t.Errorf("kept figures were asked for again: %d queries", f.calls.Load())
 	}
 	// Shared: many callers at once, one query.
 	var wg sync.WaitGroup
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
-		go func() { defer wg.Done(); s.get(ctx, client, testAcct+"2", now) }()
+		go func() { defer wg.Done(); s.get(ctx, client, testAcct+"2", "", now) }()
 	}
 	wg.Wait()
 	if f.calls.Load() != 2 {
@@ -113,7 +119,7 @@ func TestCostsAskSparingly(t *testing.T) {
 	// Throttled: one try, no retries; then nothing until the time given.
 	f.throttle.Store(true)
 	later := now.Add(7 * time.Hour)
-	r = s.get(ctx, client, testAcct, later)
+	r = s.get(ctx, client, testAcct, "", later)
 	if f.calls.Load() != 3 {
 		t.Errorf("a throttled query was retried: %d queries (want 3)", f.calls.Load())
 	}
@@ -121,18 +127,18 @@ func TestCostsAskSparingly(t *testing.T) {
 		t.Errorf("throttled: want the last figures, marked stale with a retry time: %+v", r)
 	}
 	for _, id := range []string{testAcct, testAcct + "3", testAcct + "4"} {
-		s.get(ctx, client, id, later.Add(90*time.Second))
+		s.get(ctx, client, id, "", later.Add(90*time.Second))
 	}
 	if f.calls.Load() != 3 {
 		t.Errorf("queries sent while Cost Management asked to wait: %d", f.calls.Load()-3)
 	}
 	// After the time given (120 s), it asks again.
 	f.throttle.Store(false)
-	if r = s.get(ctx, client, testAcct, later.Add(121*time.Second)); r.Stale || f.calls.Load() != 4 {
+	if r = s.get(ctx, client, testAcct, "", later.Add(121*time.Second)); r.Stale || f.calls.Load() != 4 {
 		t.Errorf("after the wait: stale %v, %d queries (want 4)", r.Stale, f.calls.Load())
 	}
 	// A new month asks again: last month has changed.
-	s.get(ctx, client, testAcct, time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC))
+	s.get(ctx, client, testAcct, "", time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC))
 	if f.calls.Load() != 5 {
 		t.Errorf("a new month didn't ask again: %d queries", f.calls.Load())
 	}
@@ -140,7 +146,7 @@ func TestCostsAskSparingly(t *testing.T) {
 	f.forbid.Store(true)
 	s2 := newCostService("")
 	for i := 0; i < 5; i++ {
-		r = s2.get(ctx, client, testAcct, now.Add(time.Duration(i)*time.Minute))
+		r = s2.get(ctx, client, testAcct, "", now.Add(time.Duration(i)*time.Minute))
 	}
 	if f.calls.Load() != 6 || !strings.Contains(r.Error, "Cost Management Reader") {
 		t.Errorf("a refusal: %d queries (want 6), %q", f.calls.Load(), r.Error)
@@ -150,9 +156,14 @@ func TestCostsAskSparingly(t *testing.T) {
 func TestCostsByUsageDate(t *testing.T) {
 	f := &fakeCostManagement{usage: true}
 	client := startFakeCosts(t, f)
-	r := newCostService("").get(context.Background(), client, testAcct, time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC))
+	r := newCostService("").get(context.Background(), client, testAcct, "", time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC))
 	if r.Error != "" || r.LastMonth.Total != 22.86+41.84 || r.MonthToDate.Total != 9.5 {
 		t.Errorf("by UsageDate: %+v", r)
+	}
+	// Not an Azure resource ID: refused without asking.
+	before := f.calls.Load()
+	if r = newCostService("").get(context.Background(), client, "C:/Program Files/Git"+testAcct, "", time.Now()); r.Error == "" || f.calls.Load() != before {
+		t.Errorf("a mangled ID: %q, %d queries", r.Error, f.calls.Load()-before)
 	}
 }
 
@@ -204,5 +215,56 @@ func TestMonitorCache(t *testing.T) {
 	}
 	if calls.Load() != 3 {
 		t.Errorf("a failure was asked again at once: %d requests (want 3)", calls.Load())
+	}
+}
+
+// TestCostWaitsPerDirectory: Cost Management's limits are per directory, so a
+// wait in one doesn't stop another; any of its wait headers counts; and
+// waiting again doubles the wait, so a stubborn limit can't become polling.
+func TestCostWaitsPerDirectory(t *testing.T) {
+	f := &fakeCostManagement{waitHeader: "x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after", waitSecs: "300"}
+	client := startFakeCosts(t, f)
+	s := newCostService("")
+	ctx := context.Background()
+	now := time.Date(2026, 12, 14, 13, 24, 0, 0, time.UTC)
+	f.throttle.Store(true)
+	r := s.get(ctx, client, testAcct, "contoso", now)
+	if f.calls.Load() != 1 || r.RetryAt != now.Add(5*time.Minute).Format(time.RFC3339) {
+		t.Fatalf("clienttype wait: %d queries, retry at %s (want 13:29)", f.calls.Load(), r.RetryAt)
+	}
+	f.throttle.Store(false)
+	if r = s.get(ctx, client, testAcct+"home", "", now.Add(10*time.Second)); r.Error != "" || f.calls.Load() != 2 {
+		t.Errorf("another directory waited too: %q, %d queries", r.Error, f.calls.Load())
+	}
+	if s.get(ctx, client, testAcct+"other", "Contoso", now.Add(4*time.Minute)); f.calls.Load() != 2 {
+		t.Errorf("asked a directory that was told to wait")
+	}
+	// Waiting again doubles the wait, whatever the header says.
+	f.throttle.Store(true)
+	f.waitSecs = "16"
+	at := now.Add(5*time.Minute + time.Second)
+	for i, want := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute} {
+		if i == 0 {
+			want = 2 * time.Minute // the second wait in a row
+		} else {
+			want *= 2
+		}
+		r = s.get(ctx, client, testAcct, "contoso", at)
+		got, _ := time.Parse(time.RFC3339, r.RetryAt)
+		if got.Sub(at) != want {
+			t.Errorf("wait %d: %s, want %s", i+2, got.Sub(at), want)
+		}
+		at = got.Add(time.Second)
+	}
+	if f.calls.Load() != 6 {
+		t.Errorf("%d queries over four waits (want 6)", f.calls.Load())
+	}
+	// An answer ends the streak.
+	f.throttle.Store(false)
+	s.get(ctx, client, testAcct, "contoso", at)
+	f.throttle.Store(true)
+	r = s.get(ctx, client, testAcct+"x", "contoso", at.Add(time.Second))
+	if got, _ := time.Parse(time.RFC3339, r.RetryAt); got.Sub(at.Add(time.Second)) != time.Minute {
+		t.Errorf("after an answer, the next wait is %s (want 1m)", got.Sub(at.Add(time.Second)))
 	}
 }

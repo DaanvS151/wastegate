@@ -27,7 +27,9 @@ import (
 //   - one query per account, for last month and this month together;
 //   - kept on disk for costTTL, across restarts, and shared by concurrent callers;
 //   - never retried automatically: when Cost Management says to wait, nothing
-//     is sent until then, and the last known figures are shown with their time.
+//     is sent to that directory until then, and the last known figures are
+//     shown with their time. Its limits are per directory, so one directory's
+//     wait doesn't hold up another's. Waiting again doubles the wait, up to an hour.
 
 const costTTL = 6 * time.Hour
 
@@ -59,8 +61,9 @@ type costReport struct {
 // resourceGroupOf returns the resource group scope of a resource ID: Cost
 // Management queries a group and filters it to the one resource.
 func resourceGroupOf(id string) (string, error) {
-	i := strings.Index(strings.ToLower(id), "/providers/")
-	if i < 0 || !strings.Contains(strings.ToLower(id[:i]), "/resourcegroups/") {
+	l := strings.ToLower(id)
+	i := strings.Index(l, "/providers/")
+	if !strings.HasPrefix(l, "/subscriptions/") || i < 0 || !strings.Contains(l[:i], "/resourcegroups/") {
 		return "", fmt.Errorf("not a resource ID: %s", id)
 	}
 	return id[:i], nil
@@ -171,14 +174,21 @@ func (a *armClient) queryCosts(ctx context.Context, id string, now time.Time) (*
 }
 
 // costService keeps billed costs: on disk for costTTL, one query at a time per
-// account, and nothing at all while Cost Management has asked to wait.
+// account, and nothing to a directory while Cost Management has asked it to wait.
 type costService struct {
 	mu       sync.Mutex
 	path     string // "" keeps figures in memory only
 	cache    map[string]costEntry
 	inflight map[string]*costCall
-	until    time.Time // Cost Management asked not to be called before this
+	waits    map[string]costWait // per directory ("" for the signed-in one)
 	loaded   bool
+}
+
+// costWait is how long Cost Management asked a directory to wait, and how
+// many times in a row it has: each time doubles the wait, up to an hour.
+type costWait struct {
+	until  time.Time
+	streak int
 }
 
 type costEntry struct {
@@ -194,7 +204,7 @@ type costCall struct {
 }
 
 func newCostService(path string) *costService {
-	return &costService{path: path, cache: map[string]costEntry{}, inflight: map[string]*costCall{}}
+	return &costService{path: path, cache: map[string]costEntry{}, inflight: map[string]*costCall{}, waits: map[string]costWait{}}
 }
 
 func (s *costService) load() {
@@ -231,8 +241,10 @@ func (s *costService) save() {
 }
 
 // get returns an account's billed costs, asking Cost Management only when the
-// kept figures are older than costTTL, and never while it has asked to wait.
-func (s *costService) get(ctx context.Context, client *armClient, id string, now time.Time) *costReport {
+// kept figures are older than costTTL, and never while it has asked the
+// account's directory (dir, "" for the signed-in one) to wait.
+func (s *costService) get(ctx context.Context, client *armClient, id, dir string, now time.Time) *costReport {
+	dir = strings.ToLower(dir)
 	month := now.UTC().Format("2006-01")
 	s.mu.Lock()
 	s.load()
@@ -246,8 +258,8 @@ func (s *costService) get(ctx context.Context, client *armClient, id string, now
 		s.mu.Unlock()
 		return e.Report
 	}
-	if now.Before(s.until) {
-		r := s.waitReport(e, have)
+	if now.Before(s.waits[dir].until) {
+		r := s.waitReport(e, have, s.waits[dir].until)
 		s.mu.Unlock()
 		return r
 	}
@@ -272,10 +284,15 @@ func (s *costService) get(ctx context.Context, client *armClient, id string, now
 	switch {
 	case err == nil:
 		s.cache[id] = costEntry{Report: rep, At: now, Month: month}
+		delete(s.waits, dir)
 		s.save()
 	case statusOf(err) == 429:
-		s.until = now.Add(retryAfter(err))
-		rep = s.waitReport(e, have)
+		w := s.waits[dir]
+		w.streak++
+		d := max(retryAfter(err), time.Minute<<min(w.streak-1, 6))
+		w.until = now.Add(min(d, time.Hour))
+		s.waits[dir] = w
+		rep = s.waitReport(e, have, w.until)
 	default:
 		rep = &costReport{Error: costError(err), Fetched: now.UTC().Format(time.RFC3339)}
 		s.cache[id] = costEntry{Report: rep, At: now, Month: month, Failed: true}
@@ -287,25 +304,32 @@ func (s *costService) get(ctx context.Context, client *armClient, id string, now
 
 // waitReport is what to show while Cost Management has asked to wait: the last
 // figures if there are any, and when it can be asked again.
-func (s *costService) waitReport(e costEntry, have bool) *costReport {
-	msg := "Azure Cost Management asked Wastegate to wait: it asks again after " + s.until.Local().Format("15:04") + "."
+func (s *costService) waitReport(e costEntry, have bool, until time.Time) *costReport {
+	msg := "Azure Cost Management is busy and asked Wastegate to wait. It asks again at " + until.Local().Format("15:04") + "."
 	if have && !e.Failed && e.Report != nil {
 		r := *e.Report
-		r.Stale, r.RetryAt, r.Error = true, s.until.UTC().Format(time.RFC3339), msg
+		r.Stale, r.RetryAt, r.Error = true, until.UTC().Format(time.RFC3339), msg
 		return &r
 	}
-	return &costReport{Error: msg, RetryAt: s.until.UTC().Format(time.RFC3339)}
+	return &costReport{Error: msg, RetryAt: until.UTC().Format(time.RFC3339)}
 }
 
-// retryAfter reads how long Cost Management asked to wait; at least a minute.
+// retryAfter reads how long Cost Management asked to wait, from whichever of
+// its limits said so (query units, scope, directory, client, client type...)
+// or Retry-After; at least a minute.
 func retryAfter(err error) time.Duration {
 	d := time.Minute
 	var re *azcore.ResponseError
 	if errors.As(err, &re) && re.RawResponse != nil {
-		for _, h := range []string{"x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after", "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after",
-			"x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after", "x-ms-ratelimit-microsoft.costmanagement-client-retry-after", "Retry-After"} {
-			if n, err := strconv.Atoi(strings.TrimSpace(re.RawResponse.Header.Get(h))); err == nil && time.Duration(n)*time.Second > d {
-				d = time.Duration(n) * time.Second
+		for k, v := range re.RawResponse.Header {
+			k = strings.ToLower(k)
+			if k != "retry-after" && !(strings.HasPrefix(k, "x-ms-ratelimit-microsoft.costmanagement-") && strings.HasSuffix(k, "-retry-after")) {
+				continue
+			}
+			for _, s := range v {
+				if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && time.Duration(n)*time.Second > d {
+					d = time.Duration(n) * time.Second
+				}
 			}
 		}
 	}
