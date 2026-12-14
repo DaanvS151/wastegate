@@ -378,7 +378,7 @@ func runReport(argv []string) error {
 	defer stop()
 	started := time.Now()
 	s := newScanner(client, include, o.topFiles, started.Unix(), cancel)
-	fmt.Fprintf(os.Stderr, "Wastegate %s ???? %s ???? %s\n", version, t.account, methodNames[spec.Method])
+	fmt.Fprintf(os.Stderr, "Wastegate %s · %s · %s\n", version, t.account, methodNames[spec.Method])
 	stopProgress := showProgress(s, started)
 	res, err := a.scanAll(sctx, conn, s)
 	stopProgress()
@@ -411,7 +411,7 @@ func runReport(argv []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "%s in %s blobs, %s folders ???? %s requests in %s\n", fmtBytes(res.root.total.size),
+	fmt.Fprintf(os.Stderr, "%s in %s blobs, %s folders · %s requests in %s\n", fmtBytes(res.root.total.size),
 		fmtInt(res.root.total.count), fmtInt(res.root.folders), fmtInt(res.reqs), time.Duration(res.seconds*float64(time.Second)).Round(10*time.Millisecond))
 	if res.errs > 0 {
 		fmt.Fprintf(os.Stderr, "%d folders could not be listed completely, e.g. %s\n", res.errs, res.errMsgs[0])
@@ -446,7 +446,7 @@ func showProgress(s *scanner, start time.Time) func() {
 				return
 			case <-tick.C:
 				el := time.Since(start)
-				line := fmt.Sprintf("  %s blobs ???? %s folders ???? %s ???? %.0f req/s ???? %s",
+				line := fmt.Sprintf("  %s blobs · %s folders · %s · %.0f req/s · %s",
 					fmtInt(s.blobs.Load()), fmtInt(s.dirs.Load()), fmtBytes(s.bytes.Load()),
 					float64(s.reqs.Load())/el.Seconds(), el.Round(time.Second))
 				if tty {
