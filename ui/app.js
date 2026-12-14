@@ -2,6 +2,8 @@
 {
 // ============================================================ basics
 const LIVE = !!(BOOT && BOOT.live);
+// openName names a connection as people know it: the Fabric item or workspace, or the account.
+const openName = c => (c.fabric ? c.fabric.item || c.fabric.workspace : c.account);
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const app = $("#app"), layer = $("#layer");
@@ -296,12 +298,12 @@ function renderSignin() {
   const more = METHODS.filter(m => m.entra && !["cli", "browser"].includes(m.id));
   app.innerHTML = topBar() + `<div class="screen"><div class="screen-in">
     <div class="brandhero"><span class="wordmark lg" role="img" aria-label="Wastegate"></span>
-      <p><b>Vent the excess.</b> See what fills your Azure storage and what it costs, then download, re-tier or clear it out.</p></div>
+      <p><b>Vent the excess.</b> See what fills your Azure Storage and Microsoft Fabric OneLake and what it costs, then download, re-tier or clear it out.</p></div>
     <div class="hero"><h1>Connect to Azure Storage</h1>
-      <p>Sign in to see every storage account you can access, or connect to one account with a key, SAS or connection string. Nothing is stored except the names of recent connections.</p></div>
+      <p>Sign in to see every storage account and Fabric workspace you can access, or connect to one account with a key, SAS or connection string. Nothing is stored except the names of recent connections.</p></div>
     <div class="signin">
       <div class="methods">
-        <div><h4>Sign in with Microsoft Entra ID: every account you can access</h4><div class="mgrid">${common.map(m => card(m, true)).join("")}</div></div>
+        <div><h4>Sign in with Microsoft Entra ID: every account and Fabric workspace you can access</h4><div class="mgrid">${common.map(m => card(m, true)).join("")}</div></div>
         <div><h4>Connect to one storage account</h4><div class="mgrid three">${METHODS.filter(m => !m.entra).map(m => card(m)).join("")}</div></div>
         <details class="more-methods" ${more.some(m => m.id === S.method) ? "open" : ""}><summary>${ic("right", "chev")}More ways to sign in<span class="muted">device code, PowerShell, service principal, managed identity…</span></summary><div class="mgrid">${more.map(m => card(m)).join("")}</div></details>
       </div>
@@ -341,7 +343,7 @@ function renderMethodForm() {
     case "conn": body = field("fConn", "Connection string", { type: "textarea", req: true, ph: "DefaultEndpointsProtocol=https;AccountName=…;AccountKey=…" }) + scope; break;
   }
   const err = (a.error && a.method === S.method ? `<div class="err">${esc(a.error)}</div>` : "")
-    + (S.st.scanErr && !a.signingIn ? `<div class="err">Couldn't scan${S.st.conn ? " " + esc(S.st.conn.account) : ""}: ${esc(S.st.scanErr)}</div>` : "");
+    + (S.st.scanErr && !a.signingIn ? `<div class="err">Couldn't scan${S.st.conn ? " " + esc(openName(S.st.conn)) : ""}: ${esc(S.st.scanErr)}</div>` : "");
   const dc = a.deviceCode && S.method === "device" ? `<div class="devcode"><span>Go to <b>${esc(a.deviceCode.url)}</b> and enter</span><code>${esc(a.deviceCode.code)}</code><div style="display:flex;gap:8px"><button type="button" class="btn sm" id="dcCopy">${ic("copy")}Copy code</button><button type="button" class="btn sm" id="dcOpen">${ic("ext")}Open page</button></div></div>` : "";
   const waiting = busy ? `<div class="callout"><span class="spinner"></span><span>${S.method === "browser" ? "Finish signing in in the browser window that opened." : S.method === "device" ? "Waiting for you to enter the code…" : "Signing in…"}</span></div>` : "";
   const ok = a.entra && a.method === S.method && a.identity ? `<div class="callout ok">${ic("check")}<span>Signed in as <b>${esc(a.identity.name)}</b></span><button type="button" class="btn sm primary" style="margin-left:auto" id="toPicker">Choose an account</button></div>` : "";
@@ -527,7 +529,7 @@ function renderPickerHead() {
   if (!h) return;
   const a = S.st.auth, list = S.accounts || [];
   const subs = new Set(list.map(x => x.subscription));
-  const back = S.root && S.st.conn ? `<button class="btn" id="pickBack">${ic("left")}Back to ${esc(S.st.conn.account)}</button>` : "";
+  const back = S.root && S.st.conn ? `<button class="btn" id="pickBack">${ic("left")}Back to ${esc(openName(S.st.conn))}</button>` : "";
   if (S.pickSrc === "fabric") {
     const ws = (S.fab && S.fab.ws) || [];
     h.innerHTML = `<div class="hero" style="flex:1"><h1>Microsoft Fabric</h1><p>${a.identity ? `Signed in as <b>${esc(a.identity.name)}</b>. ` : ""}${ws.length ? `${fmtInt(ws.filter(w => w.capacityId).length)} of ${fmtInt(ws.length)} workspaces are on a Fabric capacity.` : ""}</p></div>${back}`;
@@ -2644,7 +2646,7 @@ function diagIssues(d) {
 }
 function healthCard(tag) {
   const d = S.diag;
-  if (!LIVE) return "";
+  if (!LIVE && !d) return "";
   const head = `<h3>${ic("pulse")}Data health${tag("measured, from the listing")}</h3>`;
   if (!d || d.loading) return `<div class="card wide" id="card-data">${head}<div class="empty"><span class="spinner"></span>Checking the layout…</div></div>`;
   if (d.error) return `<div class="card wide" id="card-data">${head}<p>${esc(d.error)}</p></div>`;
@@ -2669,7 +2671,7 @@ function healthCard(tag) {
     <div class="dgrid">
       ${sec("Feeds and partitions", feeds, (d.partitions || []).length + (d.series || []).length ? `${fmtInt(healthy)} dated ${healthy === 1 ? "dataset looks" : "datasets look"} complete and current.` : "No date-partitioned folders or dated file series found.")}
       ${sec("Small files", small, "No folders full of tiny files.")}
-      ${sec(`Backups piling up${is.backups.length && is.noRules ? ' <span class="pill bad">no lifecycle rule</span>' : ""}${is.backups.length && S.conn && S.conn.info ? ` <button class="btn ghost sm" data-lc="backups" data-lcp="${esc(is.backups.slice(0, 10).map(x => `${x.cont}/${x.path ? x.path + "/" : ""}${x.pattern.split("{")[0]}`).join("|"))}" title="A rule that deletes copies older than you choose, for these files only">${ic("layers")}Expire with a rule…</button>` : ""}`, backups, "No long series of backup files.")}
+      ${sec(`Backups piling up${is.backups.length && is.noRules ? ' <span class="pill bad">no lifecycle rule</span>' : ""}${is.backups.length && LIVE && S.conn && S.conn.info ? ` <button class="btn ghost sm" data-lc="backups" data-lcp="${esc(is.backups.slice(0, 10).map(x => `${x.cont}/${x.path ? x.path + "/" : ""}${x.pattern.split("{")[0]}`).join("|"))}" title="A rule that deletes copies older than you choose, for these files only">${ic("layers")}Expire with a rule…</button>` : ""}`, backups, "No long series of backup files.")}
       ${sec("Empty or invalid files", empty, "No empty data files.")}
       ${sec("Uncompressed text", text, d.textBytes ? `${fmtBytes(d.textBytes)} of text files in all, none of it in a large block.` : "No large blocks of uncompressed text.")}
     </div></div>`;
@@ -2806,7 +2808,7 @@ function deltaDetail(t) {
 }
 function deltaCard(tag) {
   const d = S.diag;
-  if (!LIVE || !d || d.loading || d.error || !(d.delta || []).length) return "";
+  if (!d || d.loading || d.error || !(d.delta || []).length) return "";
   const ts = d.delta, total = S.root ? S.root.s : 0;
   const sum = k => ts.reduce((a, t) => a + t[k], 0), count = k => ts.filter(t => t.issues.includes(k)).length;
   const data = sum("bytes"), logSize = sum("logBytes");
@@ -2814,7 +2816,7 @@ function deltaCard(tag) {
   const all = S.deltaAll, rows = all ? ts : ts.slice(0, 12), logs = deltaLogs(), tot = deltaTotals(), run = S.deltaRun;
   const logCell = t => {
     const r = logs[dkey(t)];
-    if (!r) return `<td class="num" colspan="2"><button class="btn ghost sm" data-dlog="${esc(dkey(t))}">Read log</button></td>`;
+    if (!r) return LIVE ? `<td class="num" colspan="2"><button class="btn ghost sm" data-dlog="${esc(dkey(t))}">Read log</button></td>` : `<td class="num faint" colspan="2" title="Reading a table's log needs the app">—</td>`;
     if (r.loading) return `<td class="num" colspan="2"><span class="spinner"></span></td>`;
     if (r.error) return `<td class="num" colspan="2" title="${esc(r.error)}"><span class="tag warn">Not read</span></td>`;
     if (r.noCommits) return `<td class="num"><span class="faint">none</span></td><td class="num" title="No commits: none of these files are in use. VACUUM can't run here; the folder can be deleted.">${fmtBytes(r.listed.bytes)} <span class="tag">leftover</span></td>`;
@@ -2826,7 +2828,7 @@ function deltaCard(tag) {
   const link = t => `<a class="dlink" data-go="${esc(t.cont)}|${esc(t.path)}" title="${esc(full({ cont: t.cont, path: t.path }))}">${esc(rel(t))}</a>`;
   return `<div class="card wide" id="card-delta"><h3>${ic("layers")}Delta tables${tag("measured, from the listing")}</h3>
     <p>${fmtInt(ts.length)} ${ts.length === 1 ? "table" : "tables"} · ${fmtBytes(data)} of data${total ? ` (${fmtPct(pct(data, total))} of the account)` : ""} · ${fmtBytes(logSize)} of transaction logs. ${chips}</p>
-    <div class="drun">${run ? `<span class="spinner"></span><span>Reading logs: ${fmtInt(run.done)} of ${fmtInt(run.total)}</span><button class="btn ghost sm" id="deltaStop">Stop</button>`
+    <div class="drun">${!LIVE ? "" : run ? `<span class="spinner"></span><span>Reading logs: ${fmtInt(run.done)} of ${fmtInt(run.total)}</span><button class="btn ghost sm" id="deltaStop">Stop</button>`
       : tot.read < ts.length ? `<button class="btn sm" id="deltaReadAll">${ic("layers")}Read ${tot.read ? "the other " + fmtInt(ts.length - tot.read) : "all " + fmtInt(ts.length)} logs</button><span class="faint">Finds what VACUUM can remove and files that are missing. A few small reads per table.</span>` : ""}
       ${tot.read ? `<span>${fmtInt(tot.read)} read: <b>${fmtBytes(tot.now)}</b> VACUUM can remove now${tot.later ? `, ${fmtBytes(tot.later)} more after retention` : ""}${tot.leftoverN ? ` · ${tot.leftover ? fmtBytes(tot.leftover) + " in " : ""}${fmtInt(tot.leftoverN)} ${tot.leftoverN === 1 ? "folder" : "folders"} with an empty log` : ""}${tot.missing ? ` · <span class="pill bad">${fmtInt(tot.missing)} files missing</span>` : ""}</span>` : ""}</div>
     <div class="tscroll"><table class="recon dtab"><thead><tr><th>Table</th><th class="num">Data</th><th class="num">Data files</th><th class="num">Small</th><th>Partitioned by</th><th class="num">Version</th><th class="num">Last commit</th><th class="num">Log</th><th class="num">In use</th><th class="num">VACUUM frees</th><th></th></tr></thead><tbody>
@@ -2838,7 +2840,7 @@ function deltaCard(tag) {
       <td class="num" title="${t.lastCommit ? new Date(t.lastCommit * 1000).toLocaleString() : ""}">${ago(t.lastCommit)}</td>
       <td class="num" title="${fmtInt(t.logFiles)} files">${fmtBytes(t.logBytes)}</td>
       ${logCell(t)}
-      <td class="dtags"><button class="btn ghost sm iconbtn" data-dinfo="${esc(dkey(t))}" title="Table details">${ic("info")}</button>${t.icebergFiles ? `<span class="tag" title="Iceberg metadata beside the log (${fmtInt(t.icebergFiles)} files, ${fmtBytes(t.icebergBytes)}): Iceberg engines can read this table. Not counted as data.">Iceberg</span>` : ""}${t.issues.map(k => `<span class="tag ${k === "stale" ? "" : "warn"}" title="${esc(DELTA_ISSUES[k][1])}">${esc(DELTA_ISSUES[k][0])}</span>`).join("")}</td></tr>`).join("")}
+      <td class="dtags">${LIVE ? `<button class="btn ghost sm iconbtn" data-dinfo="${esc(dkey(t))}" title="Table details">${ic("info")}</button>` : ""}${t.icebergFiles ? `<span class="tag" title="Iceberg metadata beside the log (${fmtInt(t.icebergFiles)} files, ${fmtBytes(t.icebergBytes)}): Iceberg engines can read this table. Not counted as data.">Iceberg</span>` : ""}${t.issues.map(k => `<span class="tag ${k === "stale" ? "" : "warn"}" title="${esc(DELTA_ISSUES[k][1])}">${esc(DELTA_ISSUES[k][0])}</span>`).join("")}</td></tr>`).join("")}
     </tbody></table></div>
     ${ts.length > 12 ? `<button class="btn ghost sm" id="deltaAll">${all ? "Show the largest 12" : `Show all ${fmtInt(ts.length)} tables`}</button>` : ""}
     <p class="faint">Data sizes count every file in the table's folder, including files the table no longer uses until VACUUM removes them.</p></div>`;
@@ -3001,7 +3003,7 @@ function renderInsights() {
   if (wasted > 0) finds.push({ id: "dups", icon: "dup", usd: rt ? (wasted / 2 ** 30) * avg : 0, bytes: wasted, title: `${fmtBytes(wasted)} in duplicate copies`, sub: `${fmtInt(dupGroups)} groups of identical blobs`, val: rt ? approx((wasted / 2 ** 30) * avg) : "", note: "could save" });
   // What the account is billed for, by group: the big non-storage lines are findings too.
   const lmc = S.costs && S.costs.lastMonth;
-  if (lmc && lmc.total > 0) for (const g of costGroups(lmc)) if (g.name !== "Storage" && g.cost >= 0.15 * lmc.total) finds.push({ id: "cost", icon: "coins", usd: g.cost, bytes: 0, title: `${g.name}: ${money(g.cost, lmc.currency)} in ${monthName(lmc.from)}`, sub: `${fmtPct(pct(g.cost, lmc.total))} of this account's bill · ${g.rows.map(qty).join(", ")}`, val: money(g.cost, lmc.currency) + " / month", note: "billed" });
+  if (lmc && lmc.total > 0) for (const g of costGroups(lmc)) if (g.name !== "Storage" && g.cost >= 0.15 * lmc.total) finds.push({ id: "cost", icon: "coins", usd: g.cost, bytes: 0, title: `${g.name}: ${money(g.cost, lmc.currency)} in ${monthName(lmc.from)}`, sub: `${fmtPct(pct(g.cost, lmc.total))} of this account's bill${g.rows.filter(r => r.cost >= 0.005).sort((a, b) => b.cost - a.cost).slice(0, 3).map(r => ` · ${qty(r)} ${r.meter}`).join("")}`, val: money(g.cost, lmc.currency) + " / month", note: "billed" });
   const dts = (S.diag && S.diag.delta) || [], dIss = dts.filter(t => t.issues.some(k => k !== "stale")), dTot = dts.length ? deltaTotals() : null;
   if (dTot && dTot.now > 0) finds.push({ id: "delta", icon: "trash", usd: rt ? (dTot.now / 2 ** 30) * avg : 0, bytes: dTot.now, title: `${fmtBytes(dTot.now)} of Delta files no table uses`, sub: `VACUUM can remove ${fmtInt(dTot.nowFiles)} files (${fmtInt(dTot.read)} of ${fmtInt(dts.length)} logs read)`, val: rt ? approx((dTot.now / 2 ** 30) * avg) : "", note: rt ? "could save" : "" });
   finds.sort((a, b) => (rt || lmc ? b.usd - a.usd : b.bytes - a.bytes));
@@ -3192,7 +3194,7 @@ function copy(text) { navigator.clipboard.writeText(text).then(() => toast("Copi
 
 // ============================================================ keyboard
 document.addEventListener("keydown", e => {
-  const typing = e.target.matches("input, textarea, select");
+  const typing = !!(e.target && e.target.matches && e.target.matches("input, textarea, select"));
   if ((e.key === "/" && !typing) || (e.key === "f" && (e.ctrlKey || e.metaKey) && S.screen === "main")) { const q = $("#gq"); if (q) { e.preventDefault(); q.focus(); q.select(); } return; }
   if (typing || layer.querySelector(".backdrop")) return;
   if (e.key === "Escape") { closeMenu(); if (S.tab === "explorer" && S.focus && S.focus.p) setFocus(S.focus.p); return; }
@@ -3210,5 +3212,6 @@ if (LIVE) {
   S.st = { auth: {}, scan: { running: false }, jobs: [] };
   S.screen = "main";
   setData(BOOT);
+  if (BOOT.diag) S.diag = { ...BOOT.diag, key: S.meta.rev }; // data health and Delta, from the listing
 } else app.innerHTML = `<div class="screen"><div class="empty">No scan data in this file.</div></div>`;
 }

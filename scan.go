@@ -711,6 +711,9 @@ func regexOf(q string) (*regexp.Regexp, bool, error) {
 		return nil, false, nil
 	}
 	re, err := regexp.Compile("(?i)" + q[1:len(q)-1])
+	if err != nil {
+		err = errors.New(strings.ReplaceAll(err.Error(), "(?i)", ""))
+	}
 	return re, true, err
 }
 

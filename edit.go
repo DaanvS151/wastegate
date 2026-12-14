@@ -34,9 +34,19 @@ var editExts = map[string]bool{
 }
 
 // editableReason says why a blob can't be edited here, or "" if it can.
+// tableMetadata says whether a blob is part of a table's own metadata: a Delta
+// transaction log, or the Iceberg metadata Fabric and UniForm keep beside it.
+// Editing one by hand can corrupt the table.
+func tableMetadata(name string) bool {
+	base := name[strings.LastIndexByte(name, '/')+1:]
+	return strings.Contains("/"+name, "/_delta_log/") || base == "version-hint.text" || strings.HasSuffix(base, ".metadata.json")
+}
+
 func editableReason(name string, size int64, h http.Header) string {
 	ext := extOf(name)
 	switch {
+	case tableMetadata(name):
+		return "This is table metadata (a Delta log or Iceberg metadata): editing it by hand can corrupt the table."
 	case h.Get("x-ms-blob-type") != "BlockBlob":
 		return "Only block blobs can be edited; this is a " + strings.TrimSuffix(h.Get("x-ms-blob-type"), "Blob") + " blob."
 	case h.Get("x-ms-access-tier") == "Archive":
@@ -166,6 +176,9 @@ func (a *app) apiEditSave(w http.ResponseWriter, r *http.Request) {
 
 // saveText writes a text blob again, keeping everything about it but its content.
 func saveText(ctx context.Context, c *blobClient, hns bool, req editSave) (*editResult, error) {
+	if tableMetadata(req.Path) { // refused before anything else, whatever the request says
+		return nil, errors.New(editableReason(req.Path, 0, nil))
+	}
 	h, err := c.blobProps(ctx, req.Cont, req.Path)
 	if err != nil {
 		return nil, err
