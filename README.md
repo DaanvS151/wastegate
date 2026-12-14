@@ -301,6 +301,10 @@ Folders keep their largest 1,000 blobs by name (`--top-files`), and smaller ones
 - **Costs:**
   - Storage estimates are list prices for stored data. They exclude transactions, data transfer, reservations and discounts, and blobs without a tier (such as page blobs) are priced at the Hot rate.
   - Billed costs come from Cost Management and need a sign-in that can read them. Cost Management data arrives a few hours late; Azure Monitor capacity about once a day.
+- **Gentle on Azure's limits:**
+  - Cost Management throttles hard. Wastegate asks it at most once per account every 6 hours, with one query for last month and this month together, and keeps the figures on disk with saved scans. Callers asking at the same time share that query.
+  - Wastegate never retries a Cost Management query on its own. When Cost Management says to wait, nothing is sent until then, and the last figures are shown with their time.
+  - Azure Monitor capacity, which the account list shows for every account, is kept on disk for an hour, so a restart doesn't ask again.
 - **Data Lake accounts:**
   - A deleted folder keeps its contents soft-deleted, but listings show only the folder. The reconciliation shows that as an unexplained difference.
   - The per-item overhead of 200 bytes is measured, not documented by Microsoft.

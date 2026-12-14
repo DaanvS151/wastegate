@@ -45,6 +45,7 @@ type app struct {
 	ident       *identity
 	arm         *armClient
 	costs       *costService           // billed costs: kept on disk, asked for sparingly
+	monitor     *azureCache            // Azure Monitor capacity and its history, kept on disk
 	costClient  *armClient             // Resource Manager without automatic retries, for Cost Management
 	costCred    azcore.TokenCredential // the credential costClient was made with
 	fabric      *armClient             // the Fabric REST API, made on first use
@@ -522,20 +523,22 @@ func (a *app) apiAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSONResp(w, map[string]any{"accounts": list})
 }
 
-// capCache keeps Azure Monitor's capacity per account for a few minutes.
-var capCache sync.Map // id -> capEntry
-
-type capEntry struct {
-	v  *monitorCapacity
-	at time.Time
+// monitorCache returns the app's cache of Azure Monitor answers, made on first use.
+func (a *app) monitorCache() *azureCache {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.monitor == nil {
+		path := "" // kept on disk only when scans are
+		if a.cfg.settings().keepScans() {
+			path = filepath.Join(scansDir(), "monitor.json")
+		}
+		a.monitor = newAzureCache(path)
+	}
+	return a.monitor
 }
 
 func (a *app) apiCapacity(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
-	if v, ok := capCache.Load(id); ok && time.Since(v.(capEntry).at) < 10*time.Minute && r.URL.Query().Get("fresh") == "" {
-		writeJSONResp(w, v.(capEntry).v)
-		return
-	}
 	a.mu.RLock()
 	arm := a.arm
 	a.mu.RUnlock()
@@ -543,15 +546,18 @@ func (a *app) apiCapacity(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("not signed in"))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	c, err := arm.capacity(ctx, id)
+	// The request is shared by everyone asking at once, so it isn't tied to this caller.
+	data, err := a.monitorCache().get("capacity|"+id, monitorTTL, r.URL.Query().Get("fresh") != "", func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		return arm.capacity(ctx, id)
+	})
 	if err != nil {
-		writeJSONResp(w, map[string]any{"error": shortErr(err)})
+		writeJSONResp(w, map[string]any{"error": err.Error()})
 		return
 	}
-	capCache.Store(id, capEntry{c, time.Now()})
-	writeJSONResp(w, c)
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(data)
 }
 
 // apiSince counts current blobs created and modified at or after ?t= (Unix
