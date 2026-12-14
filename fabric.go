@@ -42,6 +42,7 @@ type fabricTarget struct {
 	Item        string           `json:"item,omitempty"`
 	Type        string           `json:"type,omitempty"`
 	Region      string           `json:"region,omitempty"` // the capacity's, for prices
+	Tenant      string           `json:"tenant,omitempty"` // the workspace's directory
 	Shortcuts   []fabricShortcut `json:"shortcuts"`
 }
 
@@ -59,6 +60,7 @@ type fabricWorkspace struct {
 	SKU        string `json:"sku,omitempty"`
 	Region     string `json:"region,omitempty"`   // armRegionName, for prices
 	Location   string `json:"location,omitempty"` // the same, as people write it
+	Tenant     string `json:"tenant,omitempty"`   // its directory
 }
 
 type fabricItem struct {
@@ -186,13 +188,18 @@ func fabricWorkspaces(ctx context.Context, f *armClient) ([]fabricWorkspace, err
 		}(&out[i])
 	}
 	wg.Wait()
-	sort.Slice(out, func(i, j int) bool {
+	sortWorkspaces(out)
+	return out, nil
+}
+
+// sortWorkspaces puts workspaces on a Fabric capacity first, then by name.
+func sortWorkspaces(out []fabricWorkspace) {
+	sort.SliceStable(out, func(i, j int) bool {
 		if (out[i].CapacityID != "") != (out[j].CapacityID != "") {
 			return out[i].CapacityID != ""
 		}
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
 	})
-	return out, nil
 }
 
 func fabricItems(ctx context.Context, f *armClient, ws string) ([]fabricItem, error) {
@@ -346,24 +353,25 @@ func newOneLakeClient(auth policy.Policy, jobs int, blob, dfs string) *blobClien
 // ---------- API ----------
 
 type fabricCache struct {
-	mu    sync.Mutex
-	at    time.Time
-	ws    []fabricWorkspace
-	items map[string][]fabricItem
+	mu      sync.Mutex
+	at      time.Time
+	ws      []fabricWorkspace
+	dirs    []directory // per directory: workspaces, or why they couldn't be listed
+	items   map[string][]fabricItem
+	err     string        // why the last listing failed
+	running bool          // a listing runs: ws holds what's listed so far
+	done    chan struct{} // closed when it ends
+	gen     int           // bumped by a new sign-in: a listing for an earlier one doesn't publish
 }
 
 var errFabricSignIn = errors.New("Microsoft Fabric needs a Microsoft Entra ID sign-in")
 
-func (a *app) fabricClient() (*armClient, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cred == nil {
-		return nil, errFabricSignIn
+// fabricClient returns the Fabric REST API in a directory ("" for the signed-in one).
+func (a *app) fabricClient(tenant string) (*armClient, error) {
+	if f := a.clientFor("fabric", tenant); f != nil {
+		return f, nil
 	}
-	if a.fabric == nil || a.fabricCred != a.cred {
-		a.fabric, a.fabricCred = newAPIClient(a.cred, fabricScope), a.cred
-	}
-	return a.fabric, nil
+	return nil, errFabricSignIn
 }
 
 // writeGuard refuses a change while the connection is OneLake.
@@ -381,30 +389,77 @@ func (a *app) writeGuard(h http.HandlerFunc) http.HandlerFunc {
 }
 
 func (a *app) apiFabricWorkspaces(w http.ResponseWriter, r *http.Request) {
-	f, err := a.fabricClient()
-	if err != nil {
+	if _, err := a.fabricClient(""); err != nil {
 		writeJSONResp(w, map[string]any{"workspaces": []fabricWorkspace{}, "error": err.Error()})
 		return
 	}
 	c := &a.fabricData
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.ws == nil || time.Since(c.at) > fabricCacheTTL || r.URL.Query().Get("refresh") == "1" {
-		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-		defer cancel()
-		ws, err := fabricWorkspaces(ctx, f)
-		if err != nil {
-			writeJSONResp(w, map[string]any{"workspaces": []fabricWorkspace{}, "error": firstLine(shortErr(err))})
-			return
-		}
-		c.ws, c.at, c.items = ws, time.Now(), map[string][]fabricItem{}
+	if !c.running && (c.ws == nil || time.Since(c.at) > fabricCacheTTL || r.URL.Query().Get("refresh") == "1") {
+		c.running, c.done = true, make(chan struct{})
+		go a.listFabric(c.gen, c.ws == nil, c.done)
 	}
-	writeJSONResp(w, map[string]any{"workspaces": c.ws})
+	running, done := c.running, c.done
+	c.mu.Unlock()
+	if running { // most listings take a moment; a slow one answers with what it has, and an event follows
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		case <-r.Context().Done():
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != "" && c.ws == nil {
+		writeJSONResp(w, map[string]any{"workspaces": []fabricWorkspace{}, "directories": c.dirs, "error": c.err})
+		return
+	}
+	ws := c.ws
+	if ws == nil {
+		ws = []fabricWorkspace{}
+	}
+	writeJSONResp(w, map[string]any{"workspaces": ws, "directories": c.dirs, "listing": c.running})
+}
+
+// listFabric lists Fabric workspaces in every directory. The first listing
+// publishes each directory's as they arrive; a refresh keeps what it has
+// until the new list is complete.
+func (a *app) listFabric(gen int, first bool, done chan struct{}) {
+	defer close(done)
+	c := &a.fabricData
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	var progress func([]fabricWorkspace, []directory)
+	if first {
+		progress = func(ws []fabricWorkspace, dirs []directory) {
+			c.mu.Lock()
+			if c.gen == gen {
+				c.ws, c.dirs = ws, dirs
+			}
+			c.mu.Unlock()
+			a.hub.send(map[string]any{"type": "fabric"})
+		}
+	}
+	ws, dirs, err := a.fabricEverywhere(ctx, progress)
+	c.mu.Lock()
+	if c.gen == gen {
+		c.running, c.dirs = false, dirs
+		if err != nil {
+			c.err = firstLine(shortErr(err))
+		} else {
+			if ws == nil {
+				ws = []fabricWorkspace{}
+			}
+			c.ws, c.at, c.err, c.items = ws, time.Now(), "", map[string][]fabricItem{}
+		}
+	}
+	c.mu.Unlock()
+	a.hub.send(map[string]any{"type": "fabric"})
 }
 
 func (a *app) apiFabricItems(w http.ResponseWriter, r *http.Request) {
 	ws := r.URL.Query().Get("ws")
-	f, err := a.fabricClient()
+	f, err := a.fabricClient(a.fabricTenant(ws))
 	if err != nil {
 		fail(w, 400, err)
 		return
@@ -433,7 +488,10 @@ func (a *app) apiFabricItems(w http.ResponseWriter, r *http.Request) {
 // connectFabric prepares a OneLake connection: the client, the scope, and the
 // shortcuts to leave out.
 func (a *app) connectFabric(t *fabricTarget, conn *connection) error {
-	f, err := a.fabricClient()
+	if t.Tenant == "" {
+		t.Tenant = a.fabricTenant(t.WorkspaceID)
+	}
+	f, err := a.fabricClient(t.Tenant)
 	if err != nil {
 		return err
 	}
@@ -496,7 +554,7 @@ func (a *app) connectFabric(t *fabricTarget, conn *connection) error {
 	wg.Wait()
 	sort.Slice(t.Shortcuts, func(i, j int) bool { return t.Shortcuts[i].Path < t.Shortcuts[j].Path })
 	conn.Fabric = t
-	conn.client = newOneLakeClient(runtime.NewBearerTokenPolicy(cred, []string{storageScope}, nil), a.workers, blob, dfs)
+	conn.client = newOneLakeClient(storageAuth(cred, a.foreign(t.Tenant)), a.workers, blob, dfs)
 	conn.client.skip = map[string]bool{}
 	for _, s := range t.Shortcuts {
 		conn.client.skip[t.Workspace+"/"+s.Path+"/"] = true

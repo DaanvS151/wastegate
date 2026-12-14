@@ -289,9 +289,7 @@ func itoa(n int) string {
 
 func (a *app) apiCapacityHistory(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
-	a.mu.RLock()
-	arm := a.arm
-	a.mu.RUnlock()
+	arm := a.armFor(id, "")
 	if arm == nil || id == "" {
 		writeJSONResp(w, map[string]any{"error": "Azure Monitor needs a Microsoft Entra ID sign-in."})
 		return

@@ -285,9 +285,7 @@ func (a *armClient) traffic(ctx context.Context, id, rng string) *trafficReport 
 
 func (a *app) apiTraffic(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
-	a.mu.RLock()
-	arm := a.arm
-	a.mu.RUnlock()
+	arm := a.armFor(id, "")
 	if arm == nil || id == "" {
 		writeJSONResp(w, trafficReport{Error: "Traffic comes from Azure Monitor, which needs a Microsoft Entra ID sign-in."})
 		return

@@ -443,6 +443,11 @@ table.mini th { color: var(--ink2); font-weight: 600; }
 .rcard:hover { border-color: var(--line2); background: var(--panel2); }
 
 .picker-head { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+.dirs { display: grid; gap: 2px; margin: 0 0 14px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.dir { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 34px; padding: 4px 10px; border-radius: 7px; font-size: 13px; }
+.dir .dname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 8px; }
+.dir .st { display: flex; align-items: center; gap: 8px; color: var(--ink2); font-size: 12.5px; min-width: 0; }
+.dir .st code { font-family: var(--mono); font-size: 12px; padding: 2px 6px; border-radius: 5px; background: var(--sunken); }
 .picker-tools { display: flex; gap: 8px; flex-wrap: wrap; margin: 18px 0 12px; }
 .picker-tools .search { width: 340px; }
 .acc-list { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }

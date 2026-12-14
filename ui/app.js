@@ -207,6 +207,7 @@ function onEvent(m) {
       }
     }); break;
     case "accounts": if (S.screen === "picker") loadAccounts(); break;
+    case "fabric": if (S.screen === "picker" && S.fab) loadFabric(); break;
     case "scan":
       if (m.phase === "progress") { S.scanProg = m; updateScanProgress(); }
       else if (m.phase === "start") { S.scanProg = { blobs: 0, bytes: 0, folders: 0, requests: 0, seconds: 0 }; refreshState(); }
@@ -325,19 +326,24 @@ function field(id, label, opts = {}) {
 function renderMethodForm() {
   const f = $("#mform"), a = S.st.auth, m = METHODS.find(x => x.id === S.method);
   const busy = a.signingIn && a.method === S.method;
+  const keep = {};
+  $$("input, textarea", f).forEach(i => { if (i.id && i.value) keep[i.id] = i.value; });
+  const advOpen = !!($("#mAdv") && $("#mAdv").open);
   let body = "";
-  const tenant = field("fTenant", "Tenant ID", { hint: "optional", ph: "organization or tenant GUID" });
+  const every = "Wastegate then lists the storage accounts and Fabric workspaces in every directory you belong to.";
+  const tenant = field("fTenant", "Tenant ID", { hint: "this directory only", ph: "contoso.onmicrosoft.com or tenant GUID" });
+  const adv = (inner, note) => `<details class="sec" id="mAdv"><summary>${ic("right", "chev")}Advanced</summary><div style="display:grid;gap:10px">${inner}<p class="faint" style="margin:0">${note || "A tenant ID signs in to that directory alone."}</p></div></details>`;
   const scope = `<details><summary class="muted" style="cursor:pointer">Limit the scan to a container or folder</summary><div style="display:grid;gap:10px;margin-top:10px">${field("fCont", "Container", { hint: "optional" })}${field("fPrefix", "Folder", { hint: "optional" })}</div></details>`;
   switch (S.method) {
-    case "cli": body = `<p class="muted">Uses the account you signed in with <code>az login</code>${S.st.tools && S.st.tools.cli ? "" : ". The Azure CLI wasn't found on this PC"}.</p>${tenant}`; break;
-    case "browser": body = `<p class="muted">Opens your web browser to sign in with your work or personal Microsoft account.</p>${tenant}${field("fClient", "Application (client) ID", { hint: "optional" })}`; break;
-    case "device": body = `<p class="muted">Shows a code to enter at microsoft.com/devicelogin from any device.</p>${tenant}`; break;
-    case "powershell": body = `<p class="muted">Uses the account from <code>Connect-AzAccount</code>.</p>${tenant}`; break;
-    case "azd": body = `<p class="muted">Uses the account from <code>azd auth login</code>.</p>${tenant}`; break;
+    case "cli": body = `<p class="muted">Uses the account you signed in with <code>az login</code>${S.st.tools && S.st.tools.cli ? "" : ". The Azure CLI wasn't found on this PC"}. ${every}</p>${adv(tenant)}`; break;
+    case "browser": body = `<p class="muted">Opens your web browser to sign in with your Microsoft work or school account. ${every}</p>${adv(tenant + field("fClient", "Application (client) ID", { hint: "only if your organization blocks the default sign-in app" }), "A tenant ID signs in to that directory alone. A personal Microsoft account needs the ID of the directory it was added to.")}`; break;
+    case "device": body = `<p class="muted">Shows a code to enter at microsoft.com/devicelogin from any device. ${every}</p>${adv(tenant)}`; break;
+    case "powershell": body = `<p class="muted">Uses the account from <code>Connect-AzAccount</code>. ${every}</p>${adv(tenant)}`; break;
+    case "azd": body = `<p class="muted">Uses the account from <code>azd auth login</code>. ${every}</p>${adv(tenant)}`; break;
     case "sp": body = field("fTenant", "Tenant ID", { req: true }) + field("fClient", "Application (client) ID", { req: true }) + field("fSecret", "Client secret", { type: "password", req: true }); break;
     case "cert": body = field("fTenant", "Tenant ID", { req: true }) + field("fClient", "Application (client) ID", { req: true }) + field("fCert", "Certificate file", { ph: "C:\\certs\\app.pem or .pfx", req: true }); break;
     case "mi": body = `<p class="muted">Only works when Wastegate runs on an Azure VM, App Service, Container App or similar.</p>${field("fClient", "Client ID", { hint: "for a user-assigned identity" })}`; break;
-    case "default": body = `<p class="muted">Tries environment variables, workload identity, managed identity, Azure CLI, PowerShell and Developer CLI in turn.</p>${tenant}`; break;
+    case "default": body = `<p class="muted">Tries environment variables, workload identity, managed identity, Azure CLI, PowerShell and Developer CLI in turn.</p>${adv(tenant)}`; break;
     case "key": body = field("fAccount", "Storage account name", { req: true, ph: "mystorageaccount" }) + field("fKey", "Account key", { type: "password", req: true }) + scope; break;
     case "sas": body = field("fSas", "SAS URL or token", { type: "textarea", req: true, ph: "https://account.blob.core.windows.net/?sv=…  or  sv=…&sig=…" }) + field("fAccount", "Storage account name", { hint: "only for a bare token" }) + scope; break;
     case "conn": body = field("fConn", "Connection string", { type: "textarea", req: true, ph: "DefaultEndpointsProtocol=https;AccountName=…;AccountKey=…" }) + scope; break;
@@ -349,6 +355,8 @@ function renderMethodForm() {
   const ok = a.entra && a.method === S.method && a.identity ? `<div class="callout ok">${ic("check")}<span>Signed in as <b>${esc(a.identity.name)}</b></span><button type="button" class="btn sm primary" style="margin-left:auto" id="toPicker">Choose an account</button></div>` : "";
   f.innerHTML = `<h3>${esc(m.name)}</h3>${body}${err}${dc}${waiting}${ok}
     <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn primary" id="mGo" ${busy ? "disabled" : ""}>${m.entra ? "Sign in" : "Connect and scan"}</button></div>`;
+  for (const [id, v] of Object.entries(keep)) { const el = $("#" + id, f); if (el && !el.value) el.value = v; }
+  if ($("#mAdv") && (advOpen || val("fTenant") || val("fClient"))) $("#mAdv").open = true;
   f.onsubmit = e => { e.preventDefault(); doSignin(); };
   if ($("#dcCopy")) $("#dcCopy").onclick = () => copy(a.deviceCode.code);
   if ($("#dcOpen")) $("#dcOpen").onclick = () => window.open(a.deviceCode.url, "_blank");
@@ -393,11 +401,16 @@ function wireRecent() {
 const FAB_ICONS = { Lakehouse: "folder", Warehouse: "db", KQLDatabase: "pulse", MirroredDatabase: "dup", SQLDatabase: "db" };
 async function loadFabric(refresh) {
   if (!S.st.auth.entra) { S.fab = { error: "Sign in with Microsoft Entra ID to list Fabric workspaces." }; renderAccList(); return; }
-  S.fab = { loading: true, items: (S.fab && S.fab.items) || {}, open: (S.fab && S.fab.open) || {} };
-  try { const r = await api("/api/fabric/workspaces" + (refresh ? "?refresh=1" : "")); S.fab.ws = r.workspaces || []; S.fab.error = r.error || ""; }
+  const was = S.fab || {};
+  S.fab = { loading: true, ws: was.ws, dirs: was.dirs, items: was.items || {}, open: was.open || {} };
+  try {
+    const r = await api("/api/fabric/workspaces" + (refresh ? "?refresh=1" : ""));
+    S.fab.dirs = r.directories || []; S.fab.error = r.error || ""; S.fab.listing = !!r.listing;
+    S.fab.ws = r.listing && !(r.workspaces || []).length ? null : r.workspaces || [];
+  }
   catch (e) { S.fab.error = e.message; }
   S.fab.loading = false;
-  if (S.screen === "picker") renderAccList();
+  if (S.screen === "picker") { renderPickerHead(); renderAccList(); }
 }
 async function loadFabricItems(ws) {
   S.fab.items[ws.id] = { loading: true };
@@ -408,11 +421,11 @@ async function loadFabricItems(ws) {
 }
 function renderFabList(box) {
   const f = S.fab;
-  if (!f || (f.loading && !f.ws)) { box.innerHTML = `<div class="acc-list"><div class="empty"><span class="spinner"></span>Finding Fabric workspaces…</div></div>`; if (!f) loadFabric(); return; }
+  if (!f || !f.ws && (f.loading || f.listing)) { box.innerHTML = `<div class="acc-list"><div class="empty"><span class="spinner"></span>Finding Fabric workspaces…</div></div>`; if (!f) loadFabric(); return; }
   if (f.error && !(f.ws || []).length) { box.innerHTML = `<div class="err">${esc(f.error)}</div>`; return; }
   const q = S.accQuery.toLowerCase().trim();
   const match = s => !q || q.split(/\s+/).every(w => s.toLowerCase().includes(w));
-  const ws = (f.ws || []).filter(w => (S.fabAll || w.capacityId) && (match(w.name) || ((f.items[w.id] || {}).list || []).some(it => match(it.name))));
+  const ws = (f.ws || []).filter(w => (S.fabAll || w.capacityId) && (match(w.name + " " + dirName(w.tenant, f.dirs)) || ((f.items[w.id] || {}).list || []).some(it => match(it.name))));
   const hidden = (f.ws || []).filter(w => !w.capacityId).length;
   const cur = S.st.conn && S.st.conn.fabric;
   box.innerHTML = `<p class="faint" style="margin:0 0 8px">OneLake data is read-only here: scans, previews, Delta logs and downloads. ${hidden && !S.fabAll ? `${fmtInt(hidden)} workspaces without a Fabric capacity hold no OneLake data and are hidden. <a class="dlink" id="fabAll">Show them</a>` : ""}</p>
@@ -422,7 +435,7 @@ function renderFabList(box) {
     return `<div class="acc fab-ws" data-ws="${esc(w.id)}">
       <span class="badge">${ic("box", "lg")}</span>
       <div><div class="name">${esc(w.name)}${cur && cur.workspaceId === w.id && !cur.itemId ? `<span class="pill good">open</span>` : ""}${w.type === "Personal" ? `<span class="pill">personal</span>` : ""}</div>
-        <div class="sub">${w.capacityId ? `${esc(w.capacity || "Fabric capacity")}${w.sku ? " · " + esc(w.sku) : ""}` : "No Fabric capacity"}</div></div>
+        <div class="sub">${w.capacityId ? `${esc(w.capacity || "Fabric capacity")}${w.sku ? " · " + esc(w.sku) : ""}` : "No Fabric capacity"}${(f.dirs || []).length > 1 ? " · " + esc(dirName(w.tenant, f.dirs)) : ""}</div></div>
       <div class="sub2"><div>${esc(w.location || w.region || "")}</div></div>
       <div class="cap"></div>
       <div class="acts">${w.capacityId ? `<button class="btn sm" data-wsopen="${esc(w.id)}">${ic(open ? "down" : "right")}${open ? "Hide items" : "Items"}</button><button class="btn sm" data-wsscan="${esc(w.id)}" title="Scan every item in the workspace">${ic("play")}Scan workspace</button>` : ""}</div>
@@ -434,7 +447,7 @@ function renderFabList(box) {
       <div class="acts"><button class="btn sm" data-itscan="${esc(w.id)}|${esc(it.id)}">${ic("play")}Scan</button></div></div>`).join("") : `<div class="empty">No items with OneLake data.</div>`}</div>` : ""}`;
   }).join("") : `<div class="empty">${ic("search")}No Fabric workspaces match.</div>`}</div>`;
   const wsOf = id => f.ws.find(w => w.id === id);
-  const target = (w, it) => ({ workspaceId: w.id, workspace: w.name, itemId: it ? it.id : "", item: it ? it.name : "", type: it ? it.type : "", region: w.region || "" });
+  const target = (w, it) => ({ workspaceId: w.id, workspace: w.name, itemId: it ? it.id : "", item: it ? it.name : "", type: it ? it.type : "", region: w.region || "", tenant: w.tenant || "" });
   $("#fabAll", box) && ($("#fabAll", box).onclick = () => { S.fabAll = true; renderAccList(); });
   $$("[data-wsopen]", box).forEach(b => (b.onclick = () => { const w = wsOf(b.dataset.wsopen); f.open[w.id] = !f.open[w.id]; if (f.open[w.id] && !f.items[w.id]) loadFabricItems(w); else renderAccList(); }));
   $$("[data-wsscan]", box).forEach(b => (b.onclick = () => startScan({ fabric: target(wsOf(b.dataset.wsscan)) })));
@@ -485,8 +498,12 @@ async function loadAccounts(refresh) {
   if (!S.st.auth.entra) { S.accounts = null; S.accountsErr = S.st.auth.signingIn ? "" : "Sign in with Microsoft Entra ID to list accounts."; renderAccList(); return; }
   try {
     const r = await api("/api/accounts" + (refresh ? "?refresh=1" : ""));
-    S.accounts = r.accounts || [];
+    S.dirs = r.directories || [];
+    S.listing = !!r.listing;
+    S.accounts = r.listing && !r.accounts ? null : r.accounts || []; // listing: the signed-in directory's come first
     S.accountsErr = r.error || "";
+    // A directory signed in to since Fabric was listed: list its workspaces too.
+    if (S.fabStale && !S.dirs.some(d => d.state === "signing")) { S.fabStale = false; S.fab = null; if (S.pickSrc === "fabric") loadFabric(true); }
   } catch (e) { S.accountsErr = e.message; }
   if (S.screen === "picker") { renderPickerHead(); renderAccList(); }
 }
@@ -494,6 +511,7 @@ function renderPicker() {
   if (LIVE && !S.savedAccts) api("/api/saved?accounts=1").then(m => { S.savedAccts = m || {}; renderAccList(); }, () => { S.savedAccts = {}; });
   app.innerHTML = topBar() + `<div class="screen"><div class="screen-in">
     <div class="picker-head" id="pickHead"></div>
+    <div id="pickDirs"></div>
     <div class="picker-tools">
       <div class="seg" id="pickSrc"><button data-s="storage">Storage accounts</button><button data-s="fabric">Fabric</button></div>
       <div class="search">${ic("search")}<input class="input" id="accQ" placeholder="${S.pickSrc === "fabric" ? "Search workspaces and items" : "Search by name, resource group, subscription, region or tag"}" value="${esc(S.accQuery)}"></div>
@@ -530,20 +548,67 @@ function renderPickerHead() {
   const a = S.st.auth, list = S.accounts || [];
   const subs = new Set(list.map(x => x.subscription));
   const back = S.root && S.st.conn ? `<button class="btn" id="pickBack">${ic("left")}Back to ${esc(openName(S.st.conn))}</button>` : "";
+  const dirs = S.pickSrc === "fabric" ? (S.fab && S.fab.dirs) || [] : S.dirs || [];
+  const loading = dirs.filter(d => d.state === "loading").length;
+  const across = dirs.length > 1 ? ` across <a class="dlink" id="dirToggle">${fmtInt(dirs.length)} directories</a>` : "";
+  const still = loading ? ` <span class="faint" style="white-space:nowrap"><span class="spinner"></span> Still listing ${fmtInt(loading)} ${loading === 1 ? "directory" : "directories"}…</span>` : "";
   if (S.pickSrc === "fabric") {
     const ws = (S.fab && S.fab.ws) || [];
-    h.innerHTML = `<div class="hero" style="flex:1"><h1>Microsoft Fabric</h1><p>${a.identity ? `Signed in as <b>${esc(a.identity.name)}</b>. ` : ""}${ws.length ? `${fmtInt(ws.filter(w => w.capacityId).length)} of ${fmtInt(ws.length)} workspaces are on a Fabric capacity.` : ""}</p></div>${back}`;
-    if ($("#pickBack")) $("#pickBack").onclick = () => go("main");
-    return;
+    h.innerHTML = `<div class="hero" style="flex:1"><h1>Microsoft Fabric</h1><p>${a.identity ? `Signed in as <b>${esc(a.identity.name)}</b>. ` : ""}${ws.length ? `${fmtInt(ws.length)} workspaces${across}, ${fmtInt(ws.filter(w => w.capacityId).length)} on a Fabric capacity.${still}` : ""}</p></div>${back}`;
+  } else {
+    h.innerHTML = `<div class="hero" style="flex:1"><h1>Storage accounts</h1><p>${a.identity ? `Signed in as <b>${esc(a.identity.name)}</b> with ${esc(a.methodName)}. ` : a.signingIn ? "Signing in… " : ""}${S.accounts ? `${fmtInt(list.length)} accounts in ${fmtInt(subs.size)} subscription${subs.size === 1 ? "" : "s"}${across}.${still}` : ""}</p></div>${back}`;
   }
-  h.innerHTML = `<div class="hero" style="flex:1"><h1>Storage accounts</h1><p>${a.identity ? `Signed in as <b>${esc(a.identity.name)}</b> with ${esc(a.methodName)}. ` : a.signingIn ? "Signing in… " : ""}${S.accounts ? `${fmtInt(list.length)} accounts in ${fmtInt(subs.size)} subscription${subs.size === 1 ? "" : "s"}.` : ""}</p></div>${back}`;
   if ($("#pickBack")) $("#pickBack").onclick = () => go("main");
+  if ($("#dirToggle")) $("#dirToggle").onclick = () => { S.dirOpen = !S.dirOpen; renderPickerHead(); };
+  renderDirs(dirs);
   const sel = $("#accSub");
-  if (sel) {
-    const names = new Map(list.map(x => [x.subscription, x.subscriptionName || x.subscription]));
-    sel.innerHTML = `<option value="">All subscriptions</option>` + [...names].sort((x, y) => x[1].localeCompare(y[1])).map(([id, n]) => `<option value="${esc(id)}">${esc(n)}</option>`).join("");
+  if (sel && S.pickSrc !== "fabric") {
+    const subsOf = new Map();
+    for (const x of list) {
+      const d = dirs.length > 1 ? x.tenant || "" : "";
+      if (!subsOf.has(d)) subsOf.set(d, new Map());
+      subsOf.get(d).set(x.subscription, x.subscriptionName || x.subscription);
+    }
+    const opts = m => [...m].sort((x, y) => x[1].localeCompare(y[1])).map(([id, n]) => `<option value="${esc(id)}">${esc(n)}</option>`).join("");
+    sel.innerHTML = `<option value="">All subscriptions</option>` + (dirs.length > 1
+      ? dirs.filter(d => subsOf.has(d.id)).map(d => `<optgroup label="${esc(d.name)}">${opts(subsOf.get(d.id))}</optgroup>`).join("")
+      : opts(subsOf.get("") || new Map()));
     sel.value = S.accSub;
   }
+}
+// dirName names a directory by its ID.
+function dirName(id, dirs) {
+  const d = (dirs || S.dirs || []).find(x => x.id === id);
+  return d ? d.name : "";
+}
+// renderDirs lists the directories of the sign-in: always the ones that need
+// something, all of them when asked. A device code shows while one signs in.
+function renderDirs(dirs) {
+  const box = $("#pickDirs");
+  if (!box) return;
+  const a = S.st.auth, fabric = S.pickSrc === "fabric";
+  const show = dirs.length > 1 ? dirs.filter(d => S.dirOpen || (d.state !== "ok" && d.state !== "loading")) : [];
+  const dc = a.deviceCode ? `<div class="devcode" style="margin-bottom:12px"><span>To sign in to the directory, go to <b>${esc(a.deviceCode.url)}</b> and enter</span><code>${esc(a.deviceCode.code)}</code><div style="display:flex;gap:8px"><button type="button" class="btn sm" id="pdcCopy">${ic("copy")}Copy code</button><button type="button" class="btn sm" id="pdcOpen">${ic("ext")}Open page</button></div></div>` : "";
+  const can = a.method === "browser" || a.method === "device";
+  const state = d => {
+    if (d.state === "signing") return `<span class="spinner"></span>Signing in…`;
+    if (d.state === "loading") return `<span class="spinner"></span>Listing…`;
+    if (d.state === "signin") return `<span>${esc(d.error || "Asks you to sign in.")}</span>${can ? `<button class="btn sm primary" data-dsign="${esc(d.id)}">${ic("user")}Sign in</button>` : d.hint ? `<span class="faint">Run</span><code>${esc(d.hint)}</code><button class="btn sm" data-dcopy="${esc(d.hint)}" title="Copy">${ic("copy")}</button><span class="faint">then Refresh</span>` : ""}`;
+    if (d.state === "error") return `<span class="faint" title="${esc(d.error)}">Couldn't be read: ${esc(d.error)}</span>`;
+    if (d.error) return `<span class="faint">${esc(d.error)}</span>`;
+    return fabric ? `${fmtInt(d.workspaces)} workspace${d.workspaces === 1 ? "" : "s"}` : `${fmtInt(d.accounts)} account${d.accounts === 1 ? "" : "s"}`;
+  };
+  box.innerHTML = dc + (show.length ? `<div class="dirs">${show.map(d => `<div class="dir">
+      <div class="dname"><b>${esc(d.name)}</b>${d.home ? `<span class="pill">home</span>` : ""}${d.domain && d.domain !== d.name ? ` <span class="faint">${esc(d.domain)}</span>` : ""}</div>
+      <div class="st">${state(d)}</div></div>`).join("")}</div>` : "");
+  if ($("#pdcCopy", box)) $("#pdcCopy", box).onclick = () => copy(a.deviceCode.code);
+  if ($("#pdcOpen", box)) $("#pdcOpen", box).onclick = () => window.open(a.deviceCode.url, "_blank");
+  $$("[data-dcopy]", box).forEach(b => (b.onclick = () => copy(b.dataset.dcopy)));
+  $$("[data-dsign]", box).forEach(b => (b.onclick = async () => {
+    b.disabled = true;
+    S.fabStale = true;
+    try { await api("/api/directories/signin", { tenant: b.dataset.dsign }); } catch (e) { toast(e.message, "alert"); b.disabled = false; }
+  }));
 }
 function accFiltered() {
   const q = S.accQuery.toLowerCase().trim();
@@ -552,7 +617,7 @@ function accFiltered() {
     if (S.accKind === "dl" && !x.hns) return false;
     if (S.accKind === "blob" && x.hns) return false;
     if (!q) return true;
-    const hay = [x.name, x.resourceGroup, x.subscriptionName, x.location, x.kind, x.sku, ...Object.entries(x.tags || {}).flat()].join(" ").toLowerCase();
+    const hay = [x.name, x.resourceGroup, x.subscriptionName, x.location, x.kind, x.sku, dirName(x.tenant), ...Object.entries(x.tags || {}).flat()].join(" ").toLowerCase();
     return q.split(/\s+/).every(w => hay.includes(w));
   });
   const cap = x => (S.caps.get(x.id) || {}).bytes ?? -1;
@@ -580,7 +645,7 @@ function renderAccList() {
     return `<div class="acc" data-id="${esc(x.id)}">
       <span class="badge">${ic(x.hns ? "folder" : "db", "lg")}</span>
       <div><div class="name">${esc(x.name)}${x.hns ? `<span class="pill accent">Data Lake</span>` : ""}${x.name === cur ? `<span class="pill good">open</span>` : ""}${tags}</div>
-        <div class="sub">${esc(x.resourceGroup)} · ${esc(x.subscriptionName || x.subscription)}</div></div>
+        <div class="sub">${esc(x.resourceGroup)} · ${esc(x.subscriptionName || x.subscription)}${(S.dirs || []).length > 1 ? " · " + esc(dirName(x.tenant)) : ""}</div></div>
       <div class="sub2"><div>${esc(x.location)} · ${esc(redund(x.sku))}</div><div class="sub">${esc(x.kind)}${x.accessTier ? " · default " + esc(x.accessTier) : ""}${x.created ? " · created " + esc(fmtDay(Date.parse(x.created) / 1000)) : ""}</div></div>
       <div class="cap" data-cap="${esc(x.id)}">${capHTML(x.id)}</div>
       <div class="acts">${(S.savedAccts || {})[x.name] ? `<button class="btn sm" data-open="${esc(x.id)}" title="Saved scan from ${esc(fmtDate(Date.parse(S.savedAccts[x.name].started) / 1000))}: opens at once, no Azure calls">${ic("clock")}Open saved · ${esc(ago(Date.parse(S.savedAccts[x.name].started) / 1000))}</button>` : ""}<button class="btn sm" data-opt="${esc(x.id)}" title="Scan options">${ic("filter")}</button><button class="btn sm" data-scan="${esc(x.id)}">${ic("play")}Scan</button></div>

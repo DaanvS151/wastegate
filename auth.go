@@ -79,10 +79,10 @@ func newCredential(s authSpec, prompt func(msg, url, code string)) (azcore.Token
 	case "azd":
 		cred, err = azidentity.NewAzureDeveloperCLICredential(&azidentity.AzureDeveloperCLICredentialOptions{TenantID: s.Tenant})
 	case "browser":
-		cred, err = azidentity.NewInteractiveBrowserCredential(&azidentity.InteractiveBrowserCredentialOptions{TenantID: s.Tenant, ClientID: s.ClientID})
+		cred, err = azidentity.NewInteractiveBrowserCredential(&azidentity.InteractiveBrowserCredentialOptions{TenantID: s.Tenant, ClientID: s.ClientID, DisableAutomaticAuthentication: true})
 	case "device":
 		cred, err = azidentity.NewDeviceCodeCredential(&azidentity.DeviceCodeCredentialOptions{
-			TenantID: s.Tenant, ClientID: s.ClientID,
+			TenantID: s.Tenant, ClientID: s.ClientID, DisableAutomaticAuthentication: true,
 			UserPrompt: func(_ context.Context, m azidentity.DeviceCodeMessage) error {
 				prompt(m.Message, m.VerificationURL, m.UserCode)
 				return nil
@@ -125,24 +125,75 @@ func newCredential(s authSpec, prompt func(msg, url, code string)) (azcore.Token
 	return &cachedCred{TokenCredential: cred, toks: map[string]azcore.AccessToken{}}, nil
 }
 
-// cachedCred keeps one token per scope: getting one through the Azure CLI takes
-// seconds, and every pipeline would otherwise fetch its own.
+// cachedCred keeps one token per scope and directory: getting one through the
+// Azure CLI takes seconds, and every pipeline would otherwise fetch its own.
+// Different tokens are fetched at once, the same token once.
+//
+// A token that needs the person (a browser or device-code sign-in) is asked for
+// one at a time, and never for a quiet context: background work, such as
+// listing every directory, reports that a directory wants a sign-in instead of
+// opening windows.
 type cachedCred struct {
 	azcore.TokenCredential
-	mu   sync.Mutex
-	toks map[string]azcore.AccessToken
+	mu       sync.Mutex
+	toks     map[string]azcore.AccessToken
+	fetching map[string]*sync.Mutex
+	interact sync.Mutex
+}
+
+// authenticator is a credential that can ask the person to sign in.
+type authenticator interface {
+	Authenticate(context.Context, *policy.TokenRequestOptions) (azidentity.AuthenticationRecord, error)
 }
 
 func (c *cachedCred) GetToken(ctx context.Context, o policy.TokenRequestOptions) (azcore.AccessToken, error) {
-	key := strings.Join(o.Scopes, " ") + "|" + o.TenantID
+	// Always the same kind of token: the SDK keeps tokens with and without
+	// continuous access evaluation in separate caches, so a sign-in for one
+	// kind would leave the other empty, and the browser would open again an
+	// hour later when the first token ran out.
+	o.EnableCAE = true
+	key := strings.Join(o.Scopes, " ") + "|" + strings.ToLower(o.TenantID)
+	fresh := func() (azcore.AccessToken, bool) {
+		t, ok := c.toks[key]
+		return t, ok && o.Claims == "" && time.Until(t.ExpiresOn) > 5*time.Minute
+	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if t, ok := c.toks[key]; ok && time.Until(t.ExpiresOn) > 5*time.Minute {
+	if t, ok := fresh(); ok {
+		c.mu.Unlock()
+		return t, nil
+	}
+	if c.fetching == nil {
+		c.fetching = map[string]*sync.Mutex{}
+	}
+	f := c.fetching[key]
+	if f == nil {
+		f = &sync.Mutex{}
+		c.fetching[key] = f
+	}
+	c.mu.Unlock()
+	f.Lock()
+	defer f.Unlock()
+	c.mu.Lock()
+	t, ok := fresh()
+	c.mu.Unlock()
+	if ok {
 		return t, nil
 	}
 	t, err := c.TokenCredential.GetToken(ctx, o)
+	if a, ok := c.TokenCredential.(authenticator); ok && needsPerson(err) && !isQuiet(ctx) {
+		c.interact.Lock()
+		// Someone may have signed in while this waited.
+		if t, err = c.TokenCredential.GetToken(ctx, o); needsPerson(err) {
+			if _, err = a.Authenticate(ctx, &o); err == nil {
+				t, err = c.TokenCredential.GetToken(ctx, o)
+			}
+		}
+		c.interact.Unlock()
+	}
 	if err == nil {
+		c.mu.Lock()
 		c.toks[key] = t
+		c.mu.Unlock()
 	}
 	return t, err
 }
@@ -245,13 +296,16 @@ type accountInfo struct {
 	MinTLS        string            `json:"minTls,omitempty"`
 	NetDefault    string            `json:"networkDefault,omitempty"`
 	Tags          map[string]string `json:"tags,omitempty"`
+	Tenant        string            `json:"tenant,omitempty"` // the directory whose token reaches it
+
+	owner string // the directory the account belongs to, which a delegated one isn't reached through
 }
 
 const graphQuery = `resources
 | where type =~ 'microsoft.storage/storageaccounts'
 | join kind=leftouter (resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | project subscriptionId, subscriptionName = name) on subscriptionId
-| project id, name, location, kind, sku = tostring(sku.name), resourceGroup, subscriptionId, subscriptionName,
-  hns = tobool(properties.isHnsEnabled), created = tostring(properties.creationTime), accessTier = tostring(properties.accessTier),
+| project id, name, location, kind, sku = tostring(sku.name), resourceGroup, subscriptionId, subscriptionName, tenantId,
+  hns = properties.isHnsEnabled, created = tostring(properties.creationTime), accessTier = tostring(properties.accessTier),
   blobEndpoint = tostring(properties.primaryEndpoints.blob), publicAccess = properties.allowBlobPublicAccess,
   sharedKey = properties.allowSharedKeyAccess, minTls = tostring(properties.minimumTlsVersion),
   networkDefault = tostring(properties.networkAcls.defaultAction), tags
@@ -272,6 +326,8 @@ func (a *armClient) listAccounts(ctx context.Context) ([]accountInfo, error) {
 			Data []struct {
 				accountInfo
 				SubID        string `json:"subscriptionId"`
+				TenantID     string `json:"tenantId"`
+				HNS          any    `json:"hns"` // Resource Graph writes tobool() as 1: read it either way
 				PublicAccess any    `json:"publicAccess"`
 				SharedKey    any    `json:"sharedKey"`
 				Tags         any    `json:"tags"`
@@ -279,14 +335,22 @@ func (a *armClient) listAccounts(ctx context.Context) ([]accountInfo, error) {
 			Skip string `json:"$skipToken"`
 		}
 		if err := a.call(ctx, http.MethodPost, armBase+"/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01", body, &r); err != nil {
-			if len(out) == 0 {
+			var re *azcore.ResponseError
+			var je *json.UnmarshalTypeError
+			var se *json.SyntaxError
+			// Resource Graph said no, or answered in a shape this doesn't read: list
+			// subscription by subscription. A sign-in problem would fail the same way there.
+			if len(out) == 0 && (errors.As(err, &re) || errors.As(err, &je) || errors.As(err, &se)) {
 				return a.listAccountsBySubscription(ctx)
 			}
 			return out, err
 		}
 		for _, d := range r.Data {
 			acc := d.accountInfo
-			acc.Subscription = d.SubID
+			acc.Subscription, acc.owner = d.SubID, d.TenantID
+			if b := optBool(d.HNS); b != nil {
+				acc.HNS = *b
+			}
 			acc.PublicAccess, acc.SharedKey = optBool(d.PublicAccess), optBool(d.SharedKey)
 			if m, ok := d.Tags.(map[string]any); ok {
 				acc.Tags = map[string]string{}
@@ -302,18 +366,34 @@ func (a *armClient) listAccounts(ctx context.Context) ([]accountInfo, error) {
 	}
 }
 
+// optBool reads a JSON boolean, also as Resource Graph sometimes writes one: 1 or 0, "true" or "false".
 func optBool(v any) *bool {
-	if b, ok := v.(bool); ok {
-		return &b
+	var b bool
+	switch x := v.(type) {
+	case bool:
+		b = x
+	case float64:
+		b = x != 0
+	case string:
+		switch strings.ToLower(x) {
+		case "true":
+			b = true
+		case "false":
+		default:
+			return nil
+		}
+	default:
+		return nil
 	}
-	return nil
+	return &b
 }
 
 func (a *armClient) listAccountsBySubscription(ctx context.Context) ([]accountInfo, error) {
 	var subs struct {
 		Value []struct {
-			ID   string `json:"subscriptionId"`
-			Name string `json:"displayName"`
+			ID     string `json:"subscriptionId"`
+			Name   string `json:"displayName"`
+			Tenant string `json:"tenantId"`
 		} `json:"value"`
 	}
 	if err := a.call(ctx, http.MethodGet, armBase+"/subscriptions?api-version=2022-12-01", nil, &subs); err != nil {
@@ -362,7 +442,7 @@ func (a *armClient) listAccountsBySubscription(ctx context.Context) ([]accountIn
 					}
 					out = append(out, accountInfo{
 						ID: v.ID, Name: v.Name, Location: v.Location, Kind: v.Kind, SKU: v.SKU.Name, ResourceGroup: rg,
-						Subscription: s.ID, SubName: s.Name, HNS: v.Props.HNS, Created: v.Props.Created, AccessTier: v.Props.AccessTier,
+						Subscription: s.ID, SubName: s.Name, owner: s.Tenant, HNS: v.Props.HNS, Created: v.Props.Created, AccessTier: v.Props.AccessTier,
 						BlobEndpoint: v.Props.Endpoints.Blob, PublicAccess: v.Props.PublicAccess, SharedKey: v.Props.SharedKey,
 						MinTLS: v.Props.MinTLS, NetDefault: v.Props.Net.Default, Tags: v.Tags,
 					})

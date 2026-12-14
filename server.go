@@ -26,7 +26,6 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
-	azruntime "github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 )
 
 type app struct {
@@ -46,10 +45,11 @@ type app struct {
 	arm         *armClient
 	costs       *costService           // billed costs: kept on disk, asked for sparingly
 	monitor     *azureCache            // Azure Monitor capacity and its history, kept on disk
-	costClient  *armClient             // Resource Manager without automatic retries, for Cost Management
-	costCred    azcore.TokenCredential // the credential costClient was made with
-	fabric      *armClient             // the Fabric REST API, made on first use
-	fabricCred  azcore.TokenCredential // the credential fabric was made with
+	clients     map[string]*armClient  // Azure API clients per kind and directory (clientFor)
+	clientsCred azcore.TokenCredential // the credential clients were made with
+	dirs        []directory            // the sign-in's directories; nil when it reaches one
+	listing     sync.Mutex             // one account listing at a time
+	listingNow  bool                   // a listing is running: what's listed so far is in accounts and dirs
 	fabricData  fabricCache
 	authErr     string
 	signingIn   bool
@@ -130,6 +130,7 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("POST /api/signin", a.apiSignin)
 	mux.HandleFunc("POST /api/signout", a.apiSignout)
 	mux.HandleFunc("GET /api/accounts", a.apiAccounts)
+	mux.HandleFunc("POST /api/directories/signin", a.apiDirectorySignin)
 	mux.HandleFunc("GET /api/capacity", a.apiCapacity)
 	mux.HandleFunc("GET /api/costs", a.apiCosts)
 	mux.HandleFunc("GET /api/since", a.apiSince)
@@ -387,7 +388,10 @@ func (a *app) apiSignin(w http.ResponseWriter, r *http.Request) {
 func (a *app) signin(spec authSpec) error {
 	a.mu.Lock()
 	a.spec, a.cred, a.ident, a.arm, a.authErr, a.deviceCode = spec, nil, nil, nil, "", nil
-	a.accounts, a.accountsErr, a.accountsAt = nil, "", time.Time{}
+	a.accounts, a.accountsErr, a.accountsAt, a.dirs, a.listingNow = nil, "", time.Time{}, nil, false
+	a.mu.Unlock()
+	a.resetFabric()
+	a.mu.Lock()
 	if !spec.entra() {
 		a.mu.Unlock()
 		a.hub.send(map[string]any{"type": "auth"})
@@ -482,28 +486,59 @@ func firstLine(s string) string {
 func (a *app) apiSignout(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	a.spec, a.cred, a.ident, a.arm, a.authErr, a.deviceCode = authSpec{}, nil, nil, nil, "", nil
-	a.accounts, a.accountsErr = nil, ""
+	a.accounts, a.accountsErr, a.dirs, a.listingNow = nil, "", nil, false
 	a.mu.Unlock()
+	a.resetFabric()
 	a.hub.send(map[string]any{"type": "auth"})
 	writeJSONResp(w, map[string]bool{"ok": true})
 }
 
 // ---------- accounts ----------
 
+// loadAccounts lists storage accounts in every directory of the sign-in, kept
+// 10 minutes. Callers asking while a listing runs share it.
 func (a *app) loadAccounts(refresh bool) ([]accountInfo, error) {
+	asked := time.Now()
+	a.listing.Lock()
+	defer a.listing.Unlock()
 	a.mu.RLock()
-	arm, list, at := a.arm, a.accounts, a.accountsAt
+	arm, spec, ident, list, at := a.arm, a.spec, a.ident, a.accounts, a.accountsAt
 	a.mu.RUnlock()
 	if arm == nil {
 		return nil, errors.New("sign in with Microsoft Entra ID to list storage accounts")
 	}
-	if !refresh && list != nil && time.Since(at) < 10*time.Minute {
+	if list != nil && (at.After(asked) || !refresh && time.Since(at) < 10*time.Minute) {
 		return list, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	home := ""
+	if ident != nil {
+		home = ident.Tenant
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	list, err := arm.listAccounts(ctx)
 	a.mu.Lock()
+	a.listingNow = a.arm == arm
+	a.mu.Unlock()
+	// The first listing shows each directory's accounts as they arrive; a
+	// refresh keeps the list it has until the new one is complete.
+	var progress func([]accountInfo, []directory)
+	if list == nil {
+		progress = func(l []accountInfo, d []directory) {
+			a.mu.Lock()
+			if a.arm == arm {
+				a.accounts, a.dirs, a.accountsErr = l, d, ""
+			}
+			a.mu.Unlock()
+			a.hub.send(map[string]any{"type": "accounts"})
+		}
+	}
+	list, dirs, err := a.listEverywhere(ctx, arm, spec, home, progress)
+	a.mu.Lock()
+	if a.arm != arm { // signed in differently meanwhile
+		a.mu.Unlock()
+		return nil, errors.New("signed in again: list the accounts again")
+	}
+	a.dirs, a.listingNow = dirs, false
 	if err != nil {
 		a.accountsErr = shortErr(err)
 	} else {
@@ -514,13 +549,33 @@ func (a *app) loadAccounts(refresh bool) ([]accountInfo, error) {
 	return list, err
 }
 
+// apiAccounts returns the storage accounts. While a listing runs it answers at
+// once with what's listed so far ("listing": true); an event says when there's more.
 func (a *app) apiAccounts(w http.ResponseWriter, r *http.Request) {
-	list, err := a.loadAccounts(r.URL.Query().Get("refresh") == "1")
+	a.mu.RLock()
+	running, list := a.listingNow, a.accounts
+	a.mu.RUnlock()
+	var err error
+	if !running {
+		list, err = a.loadAccounts(r.URL.Query().Get("refresh") == "1")
+	}
+	a.mu.RLock()
+	dirs := append([]directory{}, a.dirs...)
+	running = a.listingNow
+	a.mu.RUnlock()
 	if err != nil && list == nil {
-		writeJSONResp(w, map[string]any{"accounts": []accountInfo{}, "error": firstLine(shortErr(err))})
+		writeJSONResp(w, map[string]any{"accounts": []accountInfo{}, "directories": dirs, "error": firstLine(shortErr(err))})
 		return
 	}
-	writeJSONResp(w, map[string]any{"accounts": list})
+	writeJSONResp(w, map[string]any{"accounts": list, "directories": dirs, "listing": running})
+}
+
+// armOf returns Resource Manager for the connection's account, in its directory.
+func (a *app) armOf(conn *connection) *armClient {
+	if conn == nil || conn.Info == nil {
+		return nil
+	}
+	return a.armFor(conn.Info.ID, conn.Info.Tenant)
 }
 
 // monitorCache returns the app's cache of Azure Monitor answers, made on first use.
@@ -539,9 +594,7 @@ func (a *app) monitorCache() *azureCache {
 
 func (a *app) apiCapacity(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
-	a.mu.RLock()
-	arm := a.arm
-	a.mu.RUnlock()
+	arm := a.armFor(id, "")
 	if arm == nil || id == "" {
 		fail(w, 400, errors.New("not signed in"))
 		return
@@ -648,11 +701,12 @@ func (a *app) apiCosts(w http.ResponseWriter, r *http.Request) {
 		}
 		a.costs = newCostService(path)
 	}
-	if a.cred != nil && (a.costClient == nil || a.costCred != a.cred) {
-		a.costClient, a.costCred = newCostClient(a.cred), a.cred
-	}
-	svc, client, arm := a.costs, a.costClient, a.arm
+	svc, arm := a.costs, a.arm
 	a.mu.Unlock()
+	var client *armClient
+	if arm != nil && id != "" {
+		client = a.clientFor("cost", a.tenantOf(id))
+	}
 	if arm == nil || client == nil || id == "" {
 		writeJSONResp(w, costReport{Error: "Billed costs need a Microsoft Entra ID sign-in."})
 		return
@@ -779,10 +833,14 @@ func (a *app) connect(req connectReq) error {
 		}
 		conn.Account = name
 		conn.Endpoint = "https://" + name + ".blob.core.windows.net/"
-		if conn.Info != nil && conn.Info.BlobEndpoint != "" {
-			conn.Endpoint = conn.Info.BlobEndpoint
+		tenant := ""
+		if conn.Info != nil {
+			if conn.Info.BlobEndpoint != "" {
+				conn.Endpoint = conn.Info.BlobEndpoint
+			}
+			tenant = a.foreign(conn.Info.Tenant)
 		}
-		auth = azruntime.NewBearerTokenPolicy(cred, []string{storageScope}, nil)
+		auth = storageAuth(cred, tenant)
 	}
 	if conn.Info != nil {
 		conn.SKU, conn.Kind, conn.HNS = conn.Info.SKU, conn.Info.Kind, conn.Info.HNS
@@ -831,10 +889,7 @@ func (a *app) loadAccountDetails(conn *connection) {
 		}
 		a.mu.Unlock()
 	}
-	a.mu.RLock()
-	arm := a.arm
-	a.mu.RUnlock()
-	if arm != nil && conn.Info != nil {
+	if arm := a.armOf(conn); arm != nil {
 		if svc, err := arm.blobService(ctx, conn.Info.ID); err == nil {
 			a.mu.Lock()
 			conn.Svc = svc
@@ -904,15 +959,22 @@ func (a *app) startScan(conn *connection) {
 		a.run.cancel(context.Canceled)
 	}
 	a.run, a.scanErr = run, ""
-	arm := a.arm
 	a.mu.Unlock()
 	a.hub.send(map[string]any{"type": "scan", "phase": "start"})
 
-	if arm != nil && conn.Info != nil && conn.Container == "" { // a total for the progress bar
+	if conn.Info != nil && conn.Container == "" { // a total for the progress bar, from the size kept for the account list
 		go func() {
-			c, cc := context.WithTimeout(ctx, 20*time.Second)
-			defer cc()
-			if m, err := arm.capacity(c, conn.Info.ID); err == nil && m.Blobs > 0 {
+			arm := a.armOf(conn)
+			if arm == nil {
+				return
+			}
+			data, err := a.monitorCache().get("capacity|"+conn.Info.ID, monitorTTL, false, func() (any, error) {
+				c, cc := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cc()
+				return arm.capacity(c, conn.Info.ID)
+			})
+			var m monitorCapacity
+			if err == nil && json.Unmarshal(data, &m) == nil && m.Blobs > 0 {
 				a.mu.Lock()
 				run.estimate = m.Blobs
 				a.mu.Unlock()
