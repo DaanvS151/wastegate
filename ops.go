@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -220,6 +221,7 @@ type jobReq struct {
 	Items        []opItem `json:"items"`
 	Tier         string   `json:"tier"`
 	Priority     string   `json:"priority"`
+	TierOpts     tierOpts `json:"tierOpts"`
 	Dest         string   `json:"dest"`
 	SkipExisting bool     `json:"skipExisting"`
 }
@@ -265,7 +267,9 @@ func (a *app) apiJobStart(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, fmt.Errorf("unknown tier %q", req.Tier))
 			return
 		}
-		j = a.jobs.start("tier", "Move "+what+" to "+t, total, bytes, func(ctx context.Context, j *job) error { return a.runTier(ctx, j, conn, req.Items, t, req.Priority) })
+		j = a.jobs.start("tier", "Move "+what+" to "+t, total, bytes, func(ctx context.Context, j *job) error {
+			return a.runTier(ctx, j, conn, req.Items, t, req.Priority, req.TierOpts)
+		})
 	case "download":
 		dest, err := downloadDir(req.Dest, conn.Account)
 		if err != nil {
@@ -519,19 +523,52 @@ func (a *app) runDelete(ctx context.Context, j *job, conn *connection, items []o
 
 // ---------- access tier ----------
 
-func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opItem, tier, priority string) error {
+// tierOpts narrows a tier change to the blobs meant: a folder holds blobs in
+// every tier, and moving all of them would warm cooler data up and start paid
+// rehydrations nobody asked for.
+type tierOpts struct {
+	From          []string `json:"from"`          // only blobs now in these tiers; empty: any the rules below allow
+	KeepCooler    bool     `json:"keepCooler"`    // leave blobs already cooler than the target where they are
+	Rehydrate     bool     `json:"rehydrate"`     // move archived blobs too (hours, and charged)
+	OlderThanDays int      `json:"olderThanDays"` // only blobs last modified at least this long ago
+}
+
+// allows says whether a blob now in tier from, last modified at mod, is to move to target.
+func (o tierOpts) allows(from, target uint8, mod, now int64) bool {
+	if from == target {
+		return false
+	}
+	if len(o.From) > 0 && from != 255 && !slices.ContainsFunc(o.From, func(t string) bool { return tierCode(t) == from }) {
+		return false
+	}
+	if from == 4 && target != 4 && !o.Rehydrate {
+		return false
+	}
+	if from != 255 && from > target && from != 4 && o.KeepCooler {
+		return false
+	}
+	if o.OlderThanDays > 0 && mod > 0 && now-mod < int64(o.OlderThanDays)*86400 {
+		return false
+	}
+	return true
+}
+
+func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opItem, tier, priority string, opts tierOpts) error {
 	c := conn.client
 	target := tierCode(tier)
 	p := newPool(32)
+	now := time.Now().Unix()
 	var ch treeChange
-	set := func(cont, name string, size int64, from, btype uint8) {
-		if btype != blockBlob || from == target {
+	var rehydrating atomic.Int64
+	set := func(cont, name string, size int64, from, btype uint8, mod int64) {
+		if btype != blockBlob || !opts.allows(from, target, mod, now) {
 			j.skip(size)
 			return
 		}
 		pr := ""
 		if from == 4 {
 			pr = firstNonEmpty(priority, "Standard")
+			rehydrating.Add(1)
 		}
 		p.Go(ctx, func() {
 			if err := c.setTier(ctx, cont, name, tier, pr); err != nil {
@@ -548,13 +585,14 @@ func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opI
 		if it.Kind == "file" {
 			a.mu.RLock()
 			var from, btype uint8 = 255, blockBlob
+			var mod int64
 			if a.res != nil {
 				if n, fi := find(a.res.root, it.Cont, it.Path); n != nil && fi >= 0 {
-					from, btype = n.files[fi].tier, n.files[fi].btype
+					from, btype, mod = n.files[fi].tier, n.files[fi].btype, n.files[fi].mod
 				}
 			}
 			a.mu.RUnlock()
-			set(it.Cont, it.Path, it.Size, from, btype)
+			set(it.Cont, it.Path, it.Size, from, btype, mod)
 			ch.shallow = append(ch.shallow, parentOf(it))
 			continue
 		}
@@ -562,7 +600,7 @@ func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opI
 			page: func(t *walkTask, pg *blobPage) {
 				for _, b := range pg.Blobs {
 					if !b.IsDir {
-						set(it.Cont, b.Name, b.Size, b.Tier, b.BlobType)
+						set(it.Cont, b.Name, b.Size, b.Tier, b.BlobType, b.Modified)
 					}
 				}
 			},
@@ -572,8 +610,8 @@ func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opI
 	}
 	p.Wait()
 	j.mu.Lock()
-	if target != 4 && j.Done > j.Skipped {
-		j.Message = "Blobs leaving Archive stay archived until rehydrated: up to 15 hours (Standard) or about 1 hour (High priority)."
+	if n := rehydrating.Load(); n > 0 {
+		j.Message = fmt.Sprintf("%d blobs leaving Archive stay archived until rehydrated: up to 15 hours (Standard) or about 1 hour (High priority).", n)
 	}
 	j.mu.Unlock()
 	a.applyChange(context.Background(), ch)

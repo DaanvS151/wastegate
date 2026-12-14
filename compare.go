@@ -53,7 +53,8 @@ type comparison struct {
 	TopMod     []changeItem  `json:"topModified"`
 	Growing    []folderDelta `json:"growing"`
 	Shrinking  []folderDelta `json:"shrinking"`
-	Complete   bool          `json:"complete"` // blob by blob (both indexes there)
+	Complete   bool          `json:"complete"`             // blob by blob (both indexes there)
+	Incomplete string        `json:"incomplete,omitempty"` // why the scans can't be compared, if they can't
 }
 
 type recInfo struct{ size, mod int64 }
@@ -62,6 +63,19 @@ func compareScans(prev, cur *result) *comparison {
 	c := &comparison{From: prev.started, To: cur.started, OldBytes: prev.root.total.size, NewBytes: cur.root.total.size,
 		OldBlobs: prev.root.total.count, NewBlobs: cur.root.total.count, OldHidden: prev.root.total.hiddenSize(), NewHidden: cur.root.total.hiddenSize(),
 		Growing: []folderDelta{}, Shrinking: []folderDelta{}} // empty lists, never null
+	// A scan that missed folders would show what it missed as deleted.
+	switch {
+	case cur.partial:
+		c.Incomplete = "This scan stopped before the end, so it isn't compared: what it didn't list would look deleted."
+		return c
+	case cur.errs > 0 || prev.errs > 0:
+		c.Incomplete = "Some folders couldn't be listed in one of the scans, so they aren't compared: what's missing would look deleted."
+		return c
+	}
+	// Hidden data counts only when both scans measured it.
+	if hiddenMeasured(prev.include) != hiddenMeasured(cur.include) {
+		c.OldHidden, c.NewHidden = -1, -1
+	}
 	c.Complete = prev.idx != nil && cur.idx != nil && !prev.idx.bad.Load() && !cur.idx.bad.Load()
 	key := func(n *node) string { return n.cont + "\x00" + n.prefix }
 	old := map[string]*node{}
@@ -214,7 +228,7 @@ func (a *app) apiCompare(w http.ResponseWriter, r *http.Request) {
 	stamp := r.URL.Query().Get("stamp")
 	if stamp == "" { // the newest saved scan of this scope from before this one
 		for _, m := range savedFor(cur.scope) {
-			if m.Started.Before(cur.started) {
+			if m.Started.Before(cur.started) && m.Errs == 0 { // a complete earlier scan
 				stamp = m.Stamp
 				break
 			}

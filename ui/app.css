@@ -457,8 +457,12 @@ table.mini th { color: var(--ink2); font-weight: 600; }
 .dir .dname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 8px; }
 .dir .st { display: flex; align-items: center; gap: 8px; color: var(--ink2); font-size: 12.5px; min-width: 0; }
 .dir .st code { font-family: var(--mono); font-size: 12px; padding: 2px 6px; border-radius: 5px; background: var(--sunken); }
-.picker-tools { display: flex; gap: 8px; flex-wrap: wrap; margin: 18px 0 12px; }
-.picker-tools .search { width: 340px; }
+.picker-tools { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; margin: 18px 0 12px; }
+.picker-tools .search { flex: 1 1 220px; min-width: 150px; width: auto; }
+.picker-tools select.input { max-width: 210px; min-width: 0; text-overflow: ellipsis; }
+.picker-tools .btn, .picker-tools .seg { flex: 0 0 auto; white-space: nowrap; }
+.picker-tools .grow { flex: 0 1 0; }
+@media (max-width: 860px) { .picker-tools { flex-wrap: wrap; } }
 .acc-list { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .acc { display: grid; grid-template-columns: 36px minmax(0, 1.5fr) minmax(0, 1.2fr) 150px auto; gap: 14px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--line); }
 .acc:first-child { border-top: 0; }
@@ -554,6 +558,7 @@ table.mini th { color: var(--ink2); font-weight: 600; }
 .radio-cards label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
 .radio-cards label:has(input:checked) { border-color: var(--focus); background: var(--panel2); box-shadow: 0 0 0 3px var(--focusRing); }
 .radio-cards input { margin-top: 2px; accent-color: var(--focus); }
+.radio-cards label.off { cursor: default; opacity: 0.6; }
 .radio-cards b { display: block; }
 .radio-cards small { color: var(--ink2); }
 .itemlist { max-height: 150px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; background: var(--panel2); }

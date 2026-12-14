@@ -148,7 +148,10 @@ Double-click a file, or press Space.
 - **Download:**
   - a blob, or a folder or selection as a streamed `.zip`;
   - or copy to a folder on this PC, 16 blobs at a time, keeping the structure, skipping files you already have and resuming broken transfers.
-- **Change access tier** of blobs, folders or containers (Hot, Cool, Cold, Archive), with rehydration priority when leaving Archive.
+- **Change access tier** of blobs, folders or containers (Hot, Cool, Cold, Archive).
+  - In a folder, blobs already in a cooler tier stay where they are unless you choose otherwise, and archived blobs are only rehydrated (hours, and charged) when you tick that, with the priority you pick. Choosing Hot moves everything up.
+  - Tiers the account's redundancy doesn't have (Archive on ZRS, GZRS and RA-GZRS) aren't offered.
+  - With versioning on, the dialog warns that re-tiering can raise the bill: Azure then bills each version in full in its own tier.
 - **Delete** blobs, folders or whole containers. The confirmation shows exactly what goes and whether soft delete can bring it back. Bigger deletes make you type the name, and Data Lake folders go in one recursive call.
 - **Upload** files or whole folders: drop them on a folder, or use **Upload**.
   - Big files go up in 8 MiB blocks, four at a time, each with its MD5, and the whole file's MD5 is set on the blob.
@@ -186,18 +189,21 @@ Findings come first, ranked by what they cost each month, and every card says wh
   - **From the listing alone:** data and log size, data files and how many are small, partition columns, version, last commit and checkpoints. Plus what needs maintenance: OPTIMIZE, a missing checkpoint, a long log, or leftover folders with an empty log.
   - **Read all logs** then reads each table's checkpoint (only the Parquet columns needed) and the commits after it, and sets the table's files against the listing. That gives:
     - the files the current version uses, and row counts with deletion vectors subtracted;
-    - **what VACUUM can remove now**, and what it can remove once the retention period passes;
+    - **what VACUUM can remove now**, and what it can remove once the retention period passes. This is a full VACUUM, Spark's and Fabric's default: every file no version within the retention period uses, logged or not. Checked against delta-rs's own VACUUM dry run (full mode) on four real tables: the same files, to the byte. VACUUM LITE, and delta-rs by default, remove only files the log still lists, which can be much less;
     - files the table needs that are missing from storage.
   - **Per table:** schema, properties, protocol and features, and recent commits with their operations.
   - **Cost:** a few small reads per table (420 tables: 1,412 reads in 6 seconds).
 - **Schema drift**, on request for any folder (**Check schema drift…**). Wastegate reads the footers of up to 32 Parquet files, spread from the oldest to the newest, and compares them column by column. It reports when columns were added, removed or changed type, and whether files with different schemas were written over the same period (more than one writer).
 - **Lifecycle rules:** the account's rules in words, and a builder that starts from a finding (old versions, cool-down, backups piling up).
   - As you edit, it simulates the rules on every blob in the scan, with no requests. It shows what gets deleted or moves to a cooler tier, by folder, the storage cost saved, the one-off cost of the tier changes, and what soft delete keeps billed.
-  - **Apply** adds the rules to the account's policy after confirmation, keeping its other rules. Rules that delete current blobs need the account's name typed in.
+  - Page and append blobs aren't counted: the rules Wastegate writes are for block blobs, as Azure applies them.
+  - On a container or folder scan, a new rule applies to that container or folder: the simulation can't see the rest of the account. A rule reaching further gets a warning, and the account's name typed in.
+  - **Apply** adds the rules to the account's policy after confirmation, keeping its other rules. Rules that delete current blobs need the account's name typed in. When the scan didn't list versions and snapshots, the confirmation says that how many get deleted isn't known.
+  - **Make it a rule…** on the Cool-down card starts from the card's age and tier.
 - **Storage cost** per tier, account and folder, at Azure list prices for the account's region and redundancy (or OneLake's), in your currency.
 - **Billed cost** from Azure Cost Management: last month and this month so far, by meter (storage, operations, data transfer, Microsoft Defender…). Big non-storage lines become findings.
-- **Cool-down opportunities:** Hot data not changed in 30, 90, 180 or 365 days, what moving it would save each month, and the folders where it sits.
-- **Hidden data:** when Azure Monitor bills more than a normal listing shows, Wastegate shows the gap. **Measure hidden data** also lists previous versions, snapshots and soft-deleted blobs, and reconciles everything with Azure Monitor, tier by tier (see Accuracy).
+- **Cool-down opportunities:** Hot data not changed in 30, 90, 180 or 365 days, what moving it would save each month, and the folders where it sits. **Change tier** on one of those folders moves exactly that: its Hot blobs unchanged for the chosen time, to the chosen tier.
+- **Hidden data:** what Azure Monitor bills beyond the current blobs. **Measure hidden data** also lists previous versions, snapshots and soft-deleted blobs, and reconciles everything with Azure Monitor, tier by tier (see Accuracy). A scan that stopped early, couldn't list some folders, or is older than Monitor's figure isn't compared: what it missed would look hidden. The same goes for **What changed**, which also compares hidden data only between scans that both measured it.
 - **Duplicates:** identical blobs (same size and Content-MD5, 1 MiB and up) and the space their extra copies waste.
 - **Data age** by last modified.
 - **Account health:** soft delete, versioning, lifecycle rules, last-access tracking, anonymous access, shared-key access, TLS and network rules.
@@ -219,8 +225,10 @@ Every number says where it comes from: **measured** (listed or billed), **estima
 - **Search and export cover every blob.** The tree keeps each folder's largest 1,000 blobs by name. Every blob also goes to a compact index on disk (31–48 bytes per blob), which search reads in a fraction of a second.
 - **Hidden data, measured.** Each item lands in exactly one category: current blob, previous version of a blob that still exists, version of a deleted blob, snapshot, or soft-deleted. Data Lake accounts can't list versions, and those rows say so.
 - **Reconciled with Azure Monitor.**
-  - Listed bytes, plus 200 bytes per item that Azure Monitor counts beyond the content, are compared with Monitor's capacity, overall and per tier. Append and page blobs count under the account's default tier, as Monitor counts them.
-  - Azure Monitor measures capacity about once a day, so the card dates its figure by when it last changed, and counts the blobs created and written since.
+  - Listed bytes, plus about 200 bytes per item that Azure Monitor counts beyond the content (measured on regular accounts), are compared with Monitor's capacity, overall and per tier. Blobs without a tier (page and append blobs) are compared with Monitor's untiered figure: on a real account with 143 GiB of page blobs, the two agree to the byte.
+  - Azure Monitor publishes capacity about once a day, so the card dates its figure by when it came out (it was measured some time before), and counts the blobs created and written since. Deletions don't show in a listing.
+  - In a Data Lake account, a deleted folder's contents stay soft-deleted, billed, but no listing can show them: the card counts those folders and says so. Listed with deleted items, a folder deleted and made again under the same name comes back twice from Azure; Wastegate lists it once.
+  - Checked on a real Data Lake account against an independent listing (and the Data Lake API): every current blob, soft-deleted blob, tier, age bucket and duplicate group agreed exactly.
   - Checked on real accounts:
     - a regular account matched to the byte;
     - a static Data Lake account matched every blob, with 0.0007% of bytes not explained yet;
@@ -305,7 +313,7 @@ Folders keep their largest 1,000 blobs by name (`--top-files`), and smaller ones
 ## Good to know
 
 - **Costs:**
-  - Storage estimates are list prices for stored data. They exclude transactions, data transfer, reservations and discounts, and blobs without a tier (such as page blobs) are priced at the Hot rate.
+  - Storage estimates are list prices for stored data. They exclude transactions, data transfer, reservations and discounts. Page blobs are priced on their own meter (about three times the Hot rate), as many as Azure Monitor counts for the account; other blobs without a tier at the Hot rate.
   - Billed costs come from Cost Management and need a sign-in that can read them. Cost Management data arrives a few hours late; Azure Monitor capacity about once a day.
 - **Gentle on Azure's limits:**
   - Cost Management throttles hard. Wastegate asks it at most once per account every 6 hours, with one query for last month and this month together, and keeps the figures on disk with saved scans. Callers asking at the same time share that query.

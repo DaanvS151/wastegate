@@ -192,7 +192,7 @@ func TestDeltaLogReader(t *testing.T) {
 		t.Fatal("no sales folder")
 	}
 	// A month later every unused file is past the 7-day retention.
-	rep, err := readDeltaLog(context.Background(), c, table, ix, gen.Add(30*24*time.Hour), 25)
+	rep, err := readDeltaLog(context.Background(), c, table, ix, gen.Add(30*24*time.Hour), 25, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestDeltaLogReader(t *testing.T) {
 		t.Errorf("read %d commits in %d requests", rep.CommitsRead, rep.Reads)
 	}
 	// An hour after the writes, nothing is past retention yet.
-	rep, err = readDeltaLog(context.Background(), c, table, ix, gen.Add(time.Hour), 0)
+	rep, err = readDeltaLog(context.Background(), c, table, ix, gen.Add(time.Hour), 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func TestDeltaLogReader(t *testing.T) {
 	s2.run(ctx, []*node{root2}, 4)
 	finalize(root2)
 	t2, _ := find(root2, "lake", "sales")
-	rep, err = readDeltaLog(context.Background(), c, t2, ix2, gen.Add(time.Hour), 0)
+	rep, err = readDeltaLog(context.Background(), c, t2, ix2, gen.Add(time.Hour), 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
