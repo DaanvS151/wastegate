@@ -31,9 +31,9 @@ import (
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
-var version = "0.5.2"
+var version = "0.5.3"
 
-const usage = `Wastegate %s: see and manage what takes up space in Azure Blob Storage.
+const usage = `Wastegate %s: see and manage what takes up space in Azure Storage and Microsoft Fabric OneLake.
 
 Usage:
   wastegate [options]                                open the app
@@ -47,7 +47,8 @@ Sign-in (the app also offers every method on its start screen):
   --sas / AZURE_STORAGE_SAS_TOKEN               SAS token or SAS URL
   --conn / AZURE_STORAGE_CONNECTION_STRING      connection string
   Service principal secrets come from AZURE_CLIENT_SECRET, certificates from --cert.
-  Entra ID needs the "Storage Blob Data Reader" role to scan, "Contributor" to change data.
+  Entra ID needs the "Storage Blob Data Reader" role to scan, "Storage Blob Data Contributor"
+  to change data. Microsoft Fabric workspaces open in the app after an Entra ID sign-in.
 
 Options:
 `
@@ -297,7 +298,7 @@ func runReport(argv []string) error {
 	if err != nil {
 		return err
 	}
-	if len(args) > 1 || (len(args) == 0 && o.conn == "") {
+	if len(args) > 1 || (len(args) == 0 && o.conn == "" && !strings.Contains(o.sas, "://")) {
 		usageFn()
 		return errUsage
 	}
@@ -322,8 +323,10 @@ func runReport(argv []string) error {
 		}
 		spec.Method = "conn"
 	} else {
-		if t, err = parseTarget(arg); err != nil {
-			return err
+		if arg != "" { // without one, a SAS URL names the account
+			if t, err = parseTarget(arg); err != nil {
+				return err
+			}
 		}
 		spec = specFrom(o, &t)
 		switch spec.Method {
@@ -397,7 +400,7 @@ func runReport(argv []string) error {
 	if err != nil {
 		return err
 	}
-	extra := map[string]any{"conn": conn}
+	extra := map[string]any{"conn": conn, "diag": computeDiagnostics(res.root, res.idx, res.started)}
 	if strings.HasSuffix(strings.ToLower(out), ".json") {
 		bw := bufio.NewWriterSize(f, 1<<20)
 		res.writeData(bw, o.maxNodes, extra)

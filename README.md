@@ -59,6 +59,7 @@ From a terminal:
 Wastegate.exe mystorageacct                    # open and scan right away
 Wastegate.exe mystorageacct/backups/sql        # one container or folder
 wastegate-cli.exe report mystorageacct -o x.html   # no window: write a self-contained report
+wastegate-cli.exe report --sas "https://acct.blob.core.windows.net/?sv=..." -o x.html   # a SAS URL names the account
 ```
 
 `Wastegate.exe` is a windowed app, so a terminal doesn't wait for it. For scripts, use `wastegate-cli.exe`: the same program as a console app.
@@ -136,7 +137,7 @@ Double-click a file, or press Space.
   - content type, metadata, index tags, tier and MD5 are kept;
   - on Data Lake accounts, the owner, group and ACL are checked after saving and put back if Azure reset them.
 
-  You review every change first, and JSON must stay valid. The save goes through only if nobody changed the file since you opened it (ETag check). An optional snapshot keeps the previous content.
+  You review every change first, and JSON must stay valid. A table's own metadata (Delta logs, Iceberg metadata) is never editable: changing it by hand can corrupt the table. The save goes through only if nobody changed the file since you opened it (ETag check). An optional snapshot keeps the previous content.
 
 ### Act
 
@@ -205,7 +206,7 @@ Findings come first, ranked by what they cost each month, and every card says wh
   - folders;
   - every blob, from the index, with its state: current, previous version, snapshot or soft-deleted;
   - file types.
-- **HTML report:** self-contained, opens anywhere, read-only, with the same interface.
+- **HTML report:** self-contained, opens anywhere, read-only, with the same interface, including data health and the Delta table inventory. What needs the live app (reading Delta logs, measuring compression, lifecycle rules) isn't in it.
 
 ## Accuracy
 

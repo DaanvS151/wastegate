@@ -1047,7 +1047,7 @@ func (a *app) apiSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok, err := regexOf(q.Q); ok && err != nil {
-		fail(w, 400, fmt.Errorf("not a valid regular expression: %v", err))
+		fail(w, 400, fmt.Errorf("not a valid regular expression (%v)", strings.TrimPrefix(err.Error(), "error parsing regexp: ")))
 		return
 	}
 	a.mu.RLock()
@@ -1070,6 +1070,12 @@ func (a *app) apiReport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Disposition", contentDisposition(name))
 	res, extra := a.res, a.extraLocked()
+	// Data health and the Delta inventory come from the listing alone: a report keeps them.
+	if res.diag != nil && res.diagRev == res.rev {
+		extra["diag"] = res.diag
+	} else {
+		extra["diag"] = computeDiagnostics(res.root, res.idx, res.started)
+	}
 	uiPage(func(b *bufio.Writer) { res.writeData(b, a.maxNodes, extra) })(w)
 }
 

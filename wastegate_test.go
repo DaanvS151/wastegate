@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand"
 	"net"
 	"net/http"
@@ -832,6 +833,39 @@ func TestHTMLReport(t *testing.T) {
 	}
 	if strings.Contains(s, "<d>.txt") {
 		t.Errorf("blob names not escaped for <script>")
+	}
+	// A report keeps data health and the Delta inventory, from the listing.
+	if !strings.Contains(s, `"diag":{`) {
+		t.Errorf("report has no diagnostics")
+	}
+	// A SAS URL names the account: no separate target needed.
+	out2 := filepath.Join(t.TempDir(), "r2.json")
+	if err := run([]string{"report", "--sas", url + "?sv=fake", "-o", out2}); err != nil {
+		t.Fatalf("report from a SAS URL alone: %v", err)
+	}
+	if b, _ := os.ReadFile(out2); !strings.Contains(string(b), `"diag":{`) {
+		t.Errorf("JSON report has no diagnostics")
+	}
+}
+
+func TestTableMetadataNotEditable(t *testing.T) {
+	h := http.Header{"X-Ms-Blob-Type": {"BlockBlob"}}
+	for _, name := range []string{"sales/_delta_log/00000000000000000003.json", "_delta_log/_last_checkpoint", "t/metadata/v2.metadata.json", "t/metadata/version-hint.text"} {
+		if editableReason(name, 100, h) == "" {
+			t.Errorf("%s should not be editable", name)
+		}
+	}
+	for _, name := range []string{"sales/orders.json", "metadata.json", "deltalog/notes.txt"} {
+		if r := editableReason(name, 100, h); r != "" {
+			t.Errorf("%s should be editable: %s", name, r)
+		}
+	}
+	// Saving is refused before the blob is even read (a nil client would panic otherwise).
+	if _, err := saveText(context.Background(), nil, false, editSave{Cont: "c", Path: "t/_delta_log/00000000000000000000.json", ETag: "any"}); err == nil {
+		t.Error("saving a Delta log file must be refused")
+	}
+	if _, _, err := regexOf("/a(/"); err == nil || strings.Contains(err.Error(), "(?i)") {
+		t.Errorf("regex error should not show the internal prefix: %v", err)
 	}
 }
 
@@ -2403,6 +2437,8 @@ func TestServeFake(t *testing.T) {
 		txt("config/settings.json", "{\n  \"retentionDays\": 30,\n  \"regions\": [\"za\", \"eu\"]\n}\n", "Hot"),
 		txt("notes/readme.txt", "Line one\nLine two\n", "Cool"),
 	}
+	// Real files for Delta, Parquet preview, schema drift and Excel preview.
+	data["lake"] = lakeData(t, now)
 	f := newFake(data)
 	if ms, _ := strconv.Atoi(os.Getenv("WASTEGATE_LATENCY_MS")); ms > 0 {
 		f.latency = time.Duration(ms) * time.Millisecond
@@ -2411,6 +2447,35 @@ func TestServeFake(t *testing.T) {
 	go func() { time.Sleep(10 * time.Minute); srv.Close() }()
 	t.Logf("serving on %s", addr)
 	srv.ListenAndServe()
+}
+
+// lakeData is a container of real files from testdata: a Delta table written by
+// delta-rs, Parquet files with two schemas written over time, and Excel.
+func lakeData(t *testing.T, now time.Time) []*fakeBlob {
+	var out []*fakeBlob
+	file := func(name, path string, mod time.Time) {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, &fakeBlob{name: name, data: b, size: int64(len(b)), tier: "Hot", btype: "BlockBlob", mod: mod, created: mod})
+	}
+	filepath.WalkDir("testdata/delta/sales", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel("testdata/delta", p)
+			file("tables/"+filepath.ToSlash(rel), p, now.Add(-72*time.Hour))
+		}
+		return err
+	})
+	for i := 0; i < 4; i++ {
+		file(fmt.Sprintf("raw/orders/2026-0%d.parquet", i+1), "testdata/sample.parquet", now.AddDate(0, 0, -60+i*7))
+	}
+	for i := 0; i < 3; i++ {
+		file(fmt.Sprintf("raw/orders/2026-0%d.parquet", i+5), "testdata/pq/dict_snappy_v1.parquet", now.AddDate(0, 0, -25+i*7))
+	}
+	file("files/sample.xlsx", "testdata/sample.xlsx", now.Add(-24*time.Hour))
+	file("files/types.parquet", "testdata/pq/plain_snappy_v1.parquet", now.Add(-24*time.Hour))
+	return out
 }
 
 // TestSpeed scans a million blobs in 10,200 folders with 40 ms per request.

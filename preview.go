@@ -218,6 +218,9 @@ func (a *app) apiPreview(w http.ResponseWriter, r *http.Request) {
 		fail(w, 502, explain(err))
 		return
 	}
+	if conn.Fabric != nil && p.Editable {
+		p.Editable, p.EditNote = false, "OneLake is read-only in Wastegate: change Fabric data from Fabric."
+	}
 	writeJSONResp(w, p)
 }
 
