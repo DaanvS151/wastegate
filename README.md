@@ -49,7 +49,7 @@ The command needs this repository's `install.ps1` and its latest release to be p
 
 ## Run it
 
-`Wastegate.exe` is portable: one ~11 MB file, nothing to install and no runtime. Put it anywhere, for example on the desktop or a USB stick, and double-click it. It runs a small local server on `127.0.0.1` and opens in a chromeless Edge window (every Windows 10/11 PC has Edge), so it looks and behaves like a desktop app. Close the window and Wastegate quits.
+`Wastegate.exe` is portable: one ~11 MB file, nothing to install and no runtime. Put it anywhere, for example on the desktop or a USB stick, and double-click it. It runs a small local server on `127.0.0.1` and opens in a chromeless Edge window (every Windows 10/11 PC has Edge), so it looks and behaves like a desktop app. Close the window and Wastegate quits. It never opens a console window, not even when it signs in through the Azure CLI, Azure Developer CLI or Azure PowerShell, which run console commands to get tokens.
 
 If you're signed in with `az login`, the account picker opens straight away with every storage account in every subscription you can see. Otherwise pick a sign-in method on the start screen.
 
