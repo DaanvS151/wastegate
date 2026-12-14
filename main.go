@@ -31,7 +31,7 @@ import (
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
-var version = "0.5.0"
+var version = "0.5.1"
 
 const usage = `Wastegate %s: see and manage what takes up space in Azure Blob Storage.
 
