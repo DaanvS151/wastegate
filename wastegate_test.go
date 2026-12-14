@@ -1532,8 +1532,9 @@ func TestLifecycleSimulation(t *testing.T) {
 		bl("data/v.csv", 30, "Hot", 1, ver(1, true)),    // the current version, 1 day old: stays
 		bl("data/s.csv", 7, "Hot", 40, func(b *fakeBlob) { b.snapshot = ago(40).UTC().Format(time.RFC3339Nano) }), // snapshot 40 days: deleted
 		bl("data/s.csv", 8, "Hot", 1, nil),
-		bl("data/z.csv", 9, "Hot", 500, func(b *fakeBlob) { b.deleted = true }), // soft-deleted: left alone
-		bl("logs/old.log", 1000, "Hot", 45, nil),                                // only the logs rule deletes this
+		bl("data/z.csv", 9, "Hot", 500, func(b *fakeBlob) { b.deleted = true }),        // soft-deleted: left alone
+		bl("logs/old.log", 1000, "Hot", 45, nil),                                       // only the logs rule deletes this
+		bl("data/disk.vhd", 5000, "", 400, func(b *fakeBlob) { b.btype = "PageBlob" }), // the policy is for block blobs: untouched
 	}}
 	f := newFake(data)
 	srv := httptest.NewServer(f)
@@ -1571,6 +1572,9 @@ func TestLifecycleSimulation(t *testing.T) {
 	check("versions deleted", sim.DelVersions, 1, 10)
 	check("versions kept", sim.KeptVersions, 1, 20)
 	check("snapshots deleted", sim.DelSnapshots, 1, 7)
+	if !ruleNameOK("deleteOldVersions") || ruleNameOK("delete-old-versions") {
+		t.Error("rule names: letters and digits only")
+	}
 	pol, _ := json.Marshal(sim.Policy)
 	for _, want := range []string{`"prefixMatch":["c/data/"]`, `"tierToArchive":{"daysAfterModificationGreaterThan":90}`, `"version":{"delete":{"daysAfterCreationGreaterThan":7}}`, `"blobTypes":["blockBlob"]`} {
 		if !strings.Contains(string(pol), want) {
@@ -1708,7 +1712,7 @@ func TestDeltaInventory(t *testing.T) {
 	}
 	// Its log reads as no table: every file unused.
 	tn, _ := find(root, "lake", "tmp")
-	rep, err := readDeltaLog(context.Background(), c, tn, ix, now.Add(30*24*time.Hour), 0)
+	rep, err := readDeltaLog(context.Background(), c, tn, ix, now.Add(30*24*time.Hour), 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2321,6 +2325,15 @@ func TestAppFlow(t *testing.T) {
 	_, folders = ac.tree()
 	if d := folders["/acct/media/docs"]; d == nil || d.T[4] != d.S {
 		t.Errorf("tree tiers after the change: %+v", d)
+	}
+	// Back to Cool: archived blobs stay archived unless rehydrating is asked for.
+	j = ac.job(jobReq{Kind: "tier", Items: []opItem{{Cont: "media", Path: "docs", Kind: "folder"}}, Tier: "cool", TierOpts: tierOpts{KeepCooler: true}})
+	if _, b := f.find("media", "docs/a.txt"); b.tier != "Archive" || num(j["skipped"]) != 3 {
+		t.Errorf("archived blobs moved without asking: %q, %v", b.tier, j)
+	}
+	j = ac.job(jobReq{Kind: "tier", Items: []opItem{{Cont: "media", Path: "docs", Kind: "folder"}}, Tier: "cool", TierOpts: tierOpts{Rehydrate: true}})
+	if _, b := f.find("media", "docs/a.txt"); b.tier != "Cool" || !strings.Contains(fmt.Sprint(j["message"]), "leaving Archive") {
+		t.Errorf("asked to rehydrate: %q, %v", b.tier, j)
 	}
 
 	// delete a file, a folder and a container

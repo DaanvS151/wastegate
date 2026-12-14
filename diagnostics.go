@@ -179,7 +179,7 @@ func computeDiagnostics(root *node, ix *blobIndex, started time.Time) *diagnosti
 		}
 		// Empty or invalid data files (job markers excluded).
 		var bad []string
-		why := ""
+		var empties, invalid int
 		for _, f := range files {
 			if f.size >= 12 {
 				continue
@@ -189,13 +189,17 @@ func computeDiagnostics(root *node, ix *blobIndex, started time.Time) *diagnosti
 			switch {
 			case !dataExts[ext] || markerName.MatchString(base):
 			case f.size == 0:
-				bad, why = append(bad, base), "empty"
+				bad, empties = append(bad, base), empties+1
 			case ext == "parquet" && f.size < 12:
-				bad = append(bad, base)
-				if why == "" {
-					why = "invalid parquet"
-				}
+				bad, invalid = append(bad, base), invalid+1
 			}
+		}
+		why := "empty" // all of them empty, all invalid, or some of each
+		switch {
+		case invalid > 0 && empties == 0:
+			why = "invalid parquet"
+		case invalid > 0:
+			why = "mixed"
 		}
 		if len(bad) > 0 {
 			sample := bad

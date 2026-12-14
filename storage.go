@@ -326,6 +326,10 @@ func (c *blobClient) listLimited(ctx context.Context, cont, prefix, marker, incl
 }
 
 func (c *blobClient) walkOne(ctx context.Context, include string, t *walkTask, q *workQueue, fns walkFns, reqs *atomic.Int64) {
+	// Listed with deleted items, a Data Lake folder that was deleted and made
+	// again under the same name comes back twice: the live folder and the
+	// soft-deleted one. Only the live one can be listed, so walk each name once.
+	seen := map[string]bool{}
 	for marker := ""; ; {
 		page, err := c.listLimited(ctx, t.cont, t.prefix, marker, include)
 		// A long scan meets dropped connections and throttling: wait and list
@@ -347,9 +351,10 @@ func (c *blobClient) walkOne(ctx context.Context, include string, t *walkTask, q
 			reqs.Add(1)
 		}
 		for _, p := range page.Prefixes {
-			if p == t.prefix { // a blob named exactly like the folder ("a/" under "a/")
+			if p == t.prefix || seen[p] { // a blob named exactly like the folder ("a/" under "a/"), or named twice
 				continue
 			}
+			seen[p] = true
 			if c.skip[t.cont+"/"+p] { // a shortcut: shown as a folder, its target not listed
 				if fns.child != nil {
 					fns.child(t, p)

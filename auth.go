@@ -671,7 +671,8 @@ type priceTable struct {
 	Redundancy string          `json:"redundancy"`
 	Product    string          `json:"product"`
 	PerGB      [nTiers]float64 `json:"perGB"`
-	Write10k   [nTiers]float64 `json:"write10k"` // write operations per 10,000, by tier: what a tier change costs
+	PageGB     float64         `json:"pageGB,omitempty"` // standard page blobs: their own meter, about three times Hot
+	Write10k   [nTiers]float64 `json:"write10k"`         // write operations per 10,000, by tier: what a tier change costs
 	HotBands   []priceBand     `json:"hotBands,omitempty"`
 }
 
@@ -718,6 +719,38 @@ func productOf(kind string, hns bool, redundancy string) string {
 var priceCache sync.Map // key -> *priceTable
 
 // fetchPrices reads list prices from the public Azure Retail Prices API.
+// pagePrice is the list price per GB-month of standard page blobs, 0 if unknown.
+func pagePrice(ctx context.Context, client *http.Client, region, kind, red, currency string) float64 {
+	prod := "Standard Page Blob v2"
+	if kind == "Storage" {
+		prod = "Standard Page Blob"
+	}
+	filter := fmt.Sprintf("serviceName eq 'Storage' and armRegionName eq '%s' and priceType eq 'Consumption' and productName eq '%s' and meterName eq '%s Data Stored'", region, prod, red)
+	u := "https://prices.azure.com/api/retail/prices?currencyCode=" + url.QueryEscape("'"+currency+"'") + "&$filter=" + url.QueryEscape(filter)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	var r struct {
+		Items []struct {
+			Unit     string  `json:"unitOfMeasure"`
+			MinUnits float64 `json:"tierMinimumUnits"`
+			Price    float64 `json:"retailPrice"`
+		} `json:"Items"`
+	}
+	if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&r) != nil {
+		return 0
+	}
+	for _, it := range r.Items {
+		if it.MinUnits == 0 && strings.Contains(it.Unit, "GB/Month") {
+			return it.Price
+		}
+	}
+	return 0
+}
+
 func fetchPrices(ctx context.Context, region, kind, sku string, hns bool, currency string) (*priceTable, error) {
 	red := redundancyOf(sku)
 	prod := productOf(kind, hns, red)
@@ -803,6 +836,9 @@ func fetchPrices(ctx context.Context, region, kind, sku string, hns bool, curren
 	}
 	if pt.PerGB[0] == 0 { // blobs without a tier: assume the account's Hot price
 		pt.PerGB[0] = pt.PerGB[1]
+	}
+	if !hns && prod != "OneLake" && !strings.HasPrefix(red, "Premium") { // page blobs are billed on their own meter
+		pt.PageGB = pagePrice(ctx, client, region, kind, red, currency)
 	}
 	sort.Slice(pt.HotBands, func(i, j int) bool { return pt.HotBands[i].FromGB < pt.HotBands[j].FromGB })
 	priceCache.Store(key, pt)

@@ -1027,12 +1027,18 @@ func (a *app) startScan(conn *connection) {
 			if a.cfg.settings().keepScans() && !res.partial {
 				go func() { // in the background: the results show at once
 					a.mu.RLock()
-					defer a.mu.RUnlock()
+					var err error = errNoScan
 					if a.res == res {
-						if err := saveScan(res); err == nil {
-							res.savedStamp = res.started.UTC().Format("20060102T150405")
-						}
+						err = saveScan(res)
 					}
+					a.mu.RUnlock()
+					if err != nil {
+						return
+					}
+					a.mu.Lock()
+					res.savedStamp = res.started.UTC().Format("20060102T150405")
+					a.mu.Unlock()
+					a.hub.send(map[string]any{"type": "saved"})
 				}()
 			}
 		}

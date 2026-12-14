@@ -97,12 +97,25 @@ func lcPolicy(rules []lcRule) []map[string]any {
 		}
 		name := r.Name
 		if name == "" {
-			name = fmt.Sprintf("wastegate-%d", i+1)
+			name = fmt.Sprintf("wastegate%d", i+1) // rule names are letters and digits only
 		}
 		out = append(out, map[string]any{"enabled": true, "name": name, "type": "Lifecycle",
 			"definition": map[string]any{"filters": filters, "actions": actions}})
 	}
 	return out
+}
+
+// ruleNameOK says whether Azure accepts a lifecycle rule name: letters and digits, up to 256.
+func ruleNameOK(s string) bool {
+	if len(s) > 256 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // idTime reads the time in a version or snapshot name suffix ("… · version 2024-…Z").
@@ -173,6 +186,9 @@ func simulateLifecycle(root *node, ix *blobIndex, rules []lcRule, measured bool,
 			}
 		}
 		ix.each(n.idx, &buf, func(rc *record) {
+			if rc.btype != blockBlob { // the policy's blobTypes filter: page and append blobs aren't touched
+				return
+			}
 			name := rc.name
 			if i := strings.Index(name, " · "); i >= 0 {
 				name = name[:i]
@@ -386,6 +402,12 @@ func (a *app) apiLifecycleApply(w http.ResponseWriter, r *http.Request) {
 	if err := readBody(r, &req); err != nil || len(req.Rules) == 0 {
 		fail(w, 400, errors.New("no rules to apply"))
 		return
+	}
+	for _, rule := range req.Rules {
+		if rule.Name != "" && !ruleNameOK(rule.Name) {
+			fail(w, 400, fmt.Errorf("rule name %q: Azure accepts letters and digits only", rule.Name))
+			return
+		}
 	}
 	a.mu.RLock()
 	conn := a.conn

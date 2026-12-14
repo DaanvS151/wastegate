@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -425,3 +426,109 @@ func TestSignInChoice(t *testing.T) {
 type errorString string
 
 func (e errorString) Error() string { return string(e) }
+
+// TestDeletedFolderNamesake: listed with deleted items, a Data Lake folder that
+// was deleted and made again under the same name is named twice by Azure. It
+// must be walked once: counted twice, a real account showed 2,448 blobs and
+// 4.3 GB that weren't there.
+func TestDeletedFolderNamesake(t *testing.T) {
+	var lists atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lists.Add(1)
+		blob := func(name string, size int, deleted, dir bool) string {
+			s := "<Blob><Name>" + name + "</Name>"
+			if deleted {
+				s += "<Deleted>true</Deleted>"
+			}
+			s += "<Properties><Last-Modified>Mon, 01 Dec 2026 00:00:00 GMT</Last-Modified><Content-Length>" + strconv.Itoa(size) + "</Content-Length><BlobType>BlockBlob</BlobType><AccessTier>Hot</AccessTier>"
+			if dir {
+				s += "<ResourceType>directory</ResourceType>"
+			}
+			return s + "</Properties></Blob>"
+		}
+		var body string
+		switch r.URL.Query().Get("prefix") {
+		case "":
+			body = "<BlobPrefix><Name>fact/</Name></BlobPrefix>" + blob("fact", 0, false, true)
+		case "fact/":
+			// the live folder and its deleted namesake: Azure names the prefix twice
+			body = "<BlobPrefix><Name>fact/history/</Name></BlobPrefix>" + blob("fact/history", 0, true, true) + "<BlobPrefix><Name>fact/history/</Name></BlobPrefix>" + blob("fact/history", 0, false, true)
+		case "fact/history/":
+			body = blob("fact/history/part-0.parquet", 1000, false, false) + blob("fact/history/part-1.parquet", 500, true, false)
+		}
+		io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><EnumerationResults><Blobs>`+body+`</Blobs><NextMarker /></EnumerationResults>`)
+	}))
+	defer srv.Close()
+	c := newBlobClient("acct", srv.URL+"/acct/", "sv=x", nil, 4)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	s := newScanner(c, "deleted", 100, time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC).Unix(), cancel)
+	root := &node{name: "lake", kind: kindContainer, cont: "lake"}
+	s.run(ctx, []*node{root}, 4)
+	finalize(root)
+	if root.total.count != 1 || root.total.size != 1000 || root.total.hidCount[hidDeleted] != 1 || lists.Load() != 3 {
+		t.Errorf("current %d blobs %d bytes, soft-deleted %d, %d listings: want 1, 1000, 1 and 3",
+			root.total.count, root.total.size, root.total.hidCount[hidDeleted], lists.Load())
+	}
+}
+
+// TestTierOptsAllow: a tier change moves only the blobs meant. Cooler blobs
+// aren't warmed up when asked to stay, archived ones aren't rehydrated unless
+// asked, and the Cool-down card moves only old Hot blobs.
+func TestTierOptsAllow(t *testing.T) {
+	now := int64(1_800_000_000)
+	old, recent := now-100*86400, now-10*86400
+	coolDown := tierOpts{From: []string{"Hot"}, OlderThanDays: 90}
+	for i, c := range []struct {
+		o            tierOpts
+		from, target uint8
+		mod          int64
+		want         bool
+	}{
+		{tierOpts{}, 1, 2, old, true},
+		{tierOpts{}, 2, 2, old, false},
+		{tierOpts{KeepCooler: true}, 3, 2, old, false},
+		{tierOpts{}, 3, 2, old, true},
+		{tierOpts{}, 4, 2, old, false},
+		{tierOpts{Rehydrate: true}, 4, 2, old, true},
+		{tierOpts{KeepCooler: true}, 1, 4, old, true},
+		{tierOpts{}, 255, 2, 0, true}, // tier unknown (not in the tree): Azure decides
+		{coolDown, 1, 3, old, true},
+		{coolDown, 1, 3, recent, false},
+		{coolDown, 2, 3, old, false},
+		{coolDown, 4, 3, old, false},
+	} {
+		if got := c.o.allows(c.from, c.target, c.mod, now); got != c.want {
+			t.Errorf("case %d: %+v from %d to %d: %v, want %v", i, c.o, c.from, c.target, got, c.want)
+		}
+	}
+}
+
+// TestDeltaVacuumPaths: VACUUM skips folders and files named with "_" or ".",
+// but not change data, Delta's index or partition folders; and a file named by
+// an absolute URI inside the table is the table's own.
+func TestDeltaVacuumPaths(t *testing.T) {
+	for p, want := range map[string]bool{
+		"_delta_log/": true, "part-0.parquet": false, "_SUCCESS": true, ".part-0.crc": true,
+		"_change_data/": false, "_change_data/cdc-0.parquet": false, "_delta_index/": false,
+		"_year=2024/": false, "_year=2024/part-0.parquet": false, "_tmp/": true, "a/.hidden/": true,
+	} {
+		if hiddenPath(p) != want {
+			t.Errorf("hiddenPath(%q) = %v", p, !want)
+		}
+	}
+	for _, c := range []struct {
+		uri, want string
+		ok        bool
+	}{
+		{"abfss://lake@acct.dfs.core.windows.net/tables/sales/part-0.parquet", "part-0.parquet", true},
+		{"wasbs://LAKE@acct.blob.core.windows.net/tables/sales/y=1/part-1.parquet", "y=1/part-1.parquet", true},
+		{"https://acct.blob.core.windows.net/lake/tables/sales/part-2.parquet", "part-2.parquet", true},
+		{"abfss://lake@other.dfs.core.windows.net/tables/sales/part-0.parquet", "", false},
+		{"abfss://lake@acct.dfs.core.windows.net/tables/other/part-0.parquet", "", false},
+	} {
+		if got, ok := tableRel(c.uri, "acct", "lake", "tables/sales/"); got != c.want || ok != c.ok {
+			t.Errorf("tableRel(%s) = %q, %v", c.uri, got, ok)
+		}
+	}
+}

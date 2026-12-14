@@ -216,6 +216,7 @@ function onEvent(m) {
       else { S.scanProg = null; refreshState(); if (m.error) toast(m.error, "alert"); }
       break;
     case "tree": reloadTree(); break;
+    case "saved": if (S.meta) { S.meta.saved = true; if (S.tab === "insights") renderInsights(); } break;
     case "job": onJob(m); break;
   }
 }
@@ -1009,7 +1010,7 @@ function renderStrip() {
   if (!el) return;
   const h = hiddenGap(), pr = S.prices && S.prices.prices;
   const tiers = [1, 2, 3, 4, 0, 5].filter(i => r.tb[i] > 0).map(i => `<span><i class="sw" style="background:${tierBg(i)}"></i>${TIERS[i]} <b>${fmtBytes(r.tb[i])}</b></span>`).join("");
-  const billed = h && (!h.measured || h.hid > 0) ? `<span class="sep"></span><button class="stat hidden-stat" id="stHidden" title="Azure Monitor: ${exact(h.mon.bytes)}, measured around ${esc(fmtDate(monTime(h.mon)))}. Open Insights for details.">${ic("alert")}<b>${fmtBytes(h.mon.bytes)}</b><span class="muted">billed ·</span><b>${fmtBytes(h.gap)}</b><span class="muted">${h.measured ? "hidden, measured" : "not in listings"}</span></button>` : "";
+  const billed = h && h.gap > 0 ? `<span class="sep"></span><button class="stat hidden-stat" id="stHidden" title="Azure Monitor: ${exact(h.mon.bytes)}, published around ${esc(fmtDate(monTime(h.mon)))}. ${esc(hiddenParts(h))}. Open Insights for details.">${ic("alert")}<b>${fmtBytes(h.mon.bytes)}</b><span class="muted">billed ·</span><b>${fmtBytes(h.gap)}</b><span class="muted">not in current blobs</span></button>` : "";
   const lm = S.costs && S.costs.lastMonth, mtd = S.costs && S.costs.monthToDate;
   const cost = lm ? `<span class="sep"></span><button class="stat hidden-stat" id="stCost" title="Azure Cost Management: everything billed for this account, ${esc(dayRange(lm))}${mtd ? `. This month so far (${esc(dayRange(mtd))}): ${esc(money(mtd.total, mtd.currency))}` : ""}. Open Insights for the breakdown."><b>${money(lm.total, lm.currency)}</b><span class="muted">billed in ${esc(monthName(lm.from))}</span><span class="tag">actual</span></button>`
     : pr ? `<span class="sep"></span><span class="stat" title="${h ? `List price for the ${fmtBytes(h.mon.bytes)} Azure Monitor counts, by tier.` : "List price for the stored data."} Storage only: operations, data transfer and other charges aren't included.${S.costs && S.costs.error ? " Billed costs: " + esc(S.costs.error) : ""}">≈ <b>${money(monthlyCost(r.tb) + (h ? hiddenCost(h) : 0), pr.currency)}</b><span class="muted">/ month storage</span><span class="tag">estimate</span></span>` : "";
@@ -1017,7 +1018,7 @@ function renderStrip() {
     <span class="stat"><b>${fmtInt(r.c)}</b><span class="muted">blobs</span></span>
     <span class="stat"><b>${fmtInt(r.nd)}</b><span class="muted">folders</span></span>${billed}${cost}
     <span class="sep"></span><span class="tiermix">${tiers}</span><div class="grow"></div>
-    ${m.fromDisk ? `<span class="pill" title="Opened from this PC, with no Azure calls. Scan again with the refresh button at the top.">saved scan</span>` : ""}
+    ${m.fromDisk ? `<span class="pill" title="Opened from this PC: nothing was listed again. Insights still reads Azure Monitor, prices and billed costs. Scan again with the refresh button at the top.">saved scan</span>` : ""}
     <span class="muted" title="${fmtInt(m.requests)} requests">${LIVE ? "Scanned" : "Report from"} ${esc(fmtDate(m.now))} · ${dur(m.seconds)}</span>`;
 
   if ($("#stHidden")) $("#stHidden").onclick = () => showCard("hidden");
@@ -1057,8 +1058,8 @@ async function loadCosts() {
 function costGroup(row) {
   const c = (row.category || "").toLowerCase(), m = (row.meter || "").toLowerCase(), u = (row.unit || "").toLowerCase();
   if (c.includes("defender")) return "Microsoft Defender for Storage";
-  if (m.includes("data stored") || u.includes("gb/month")) return "Storage";
   if (m.includes("retrieval") || m.includes("early delete")) return "Data retrieval and early deletion";
+  if (m.includes("data stored") || u.includes("gb/month")) return "Storage";
   if (c.includes("bandwidth") || m.includes("data transfer") || c.includes("rtn preference")) return "Data transfer";
   if (m.includes("operations") || u === "10k") return "Operations";
   return row.category || "Other";
@@ -1097,27 +1098,52 @@ async function loadMonitor() {
 // and only Azure Monitor's split by tier says where it sits.
 function hiddenGap() {
   const mon = S.monitor, r = S.root;
-  if (!mon || mon.error || !r || r.kind !== 0 || !S.meta) return null;
+  if (!mon || mon.error || !r || r.kind !== 0 || !S.meta || !comparable()) return null;
   const measured = !!S.meta.hiddenMeasured, hid = sum(r.v);
   const items = r.c + (measured ? sum(r.vc) : 0), overhead = items * ITEM_OVERHEAD;
   const listed = r.s + (measured ? hid : 0) + overhead, residual = mon.bytes - listed;
-  const gap = measured ? hid : residual;
-  const tiers = measured ? r.vt.slice() : (mon.tiers || Z6).map((b, t) => Math.max(0, b - (r.tb[t] || 0)));
+  // What Azure bills beyond the current blobs: the hidden part, whatever holds it.
+  const gap = Math.max(0, mon.bytes - r.s - r.c * ITEM_OVERHEAD);
+  const tiers = measured && hid > 0 ? r.vt.slice() : (mon.tiers || Z6).map((b, t) => Math.max(0, b - (r.tb[t] || 0)));
   const show = measured ? hid > 0 || Math.abs(residual) > 0 : gap > Math.max(r.s * 0.05, 256 << 20);
   return show ? { gap, mon, measured, hid, listed, residual, tiers, items, overhead } : null;
+}
+// comparable says whether the scan can be set against Azure Monitor's figure:
+// complete, and taken no more than a day and a half before Monitor's figure
+// came out (it's published about once a day).
+function comparable() {
+  const m = S.meta, mon = S.monitor;
+  return !(m.partial || m.errors > 0) && !(mon && monTime(mon) && m.now < monTime(mon) - 36 * 3600);
+}
+// notComparable says why the scan isn't compared with Azure Monitor, if it isn't.
+function notComparable() {
+  const m = S.meta, mon = S.monitor;
+  if (!mon || mon.error || !S.root || S.root.kind !== 0) return "";
+  if (m.partial) return "This scan stopped before the end, so it isn't compared with Azure Monitor: what it didn't list would look hidden.";
+  if (m.errors > 0) return `${fmtInt(m.errors)} folders couldn't be listed, so this scan isn't compared with Azure Monitor: what they hold would look hidden.`;
+  if (monTime(mon) && m.now < monTime(mon) - 36 * 3600) return `This scan is from ${fmtDate(m.now)}, older than Azure Monitor's figure (${fmtDate(monTime(mon))}), so the two aren't compared. Scan again to compare.`;
+  return "";
 }
 // hiddenCauses lists what most likely makes up the hidden part. It is inferred
 // from the account's settings, not measured.
 function hiddenCauses() {
-  const svc = S.conn && S.conn.svc, parts = [];
+  const svc = S.conn && S.conn.svc, hns = S.conn && S.conn.hns, parts = [];
   if (svc && svc.softDelete) parts.push(`soft-deleted data (kept ${svc.softDeleteDays} days here)`);
-  if (svc && svc.versioning) parts.push("previous versions");
-  parts.push("snapshots");
-  if (!svc || !svc.softDelete) parts.push("blobs deleted within the last hour (the metric is hourly)");
+  if (!hns && svc && svc.versioning) parts.push("previous versions");
+  if (!hns) parts.push("snapshots");
+  parts.push("data deleted or changed since Azure Monitor's daily figure");
   return parts;
 }
 function hiddenText(h) {
-  return `Azure Monitor counts <b>${fmtBytes(h.mon.bytes)}</b> in ${fmtInt(h.mon.blobs)} blobs for this account, but this scan found ${fmtBytes(S.root.s)}. The other <b>${fmtBytes(h.gap)}</b> is billed but hidden from listings. The gap is measured; what it holds is inferred from the account's settings: most likely ${hiddenCauses().join(", ")}.${S.conn && S.conn.hns ? " In a Data Lake account a deleted folder keeps its contents until retention ends, but listings show only the folder." : ""}`;
+  return `Azure Monitor counts <b>${fmtBytes(h.mon.bytes)}</b> in ${fmtInt(h.mon.blobs)} blobs for this account, but this scan found ${fmtBytes(S.root.s)} in current blobs. The other <b>${fmtBytes(h.gap)}</b> is billed but not in listings. The gap is measured; what it holds is inferred from the account's settings: most likely ${hiddenCauses().join(", ")}.${S.conn && S.conn.hns ? " In a Data Lake account a deleted folder keeps its contents until retention ends, but listings show only the folder." : ""}`;
+}
+// hiddenParts names what the hidden part is made of: each measured kind, then
+// what no listing shows (or the listing's surplus over Azure Monitor).
+function hiddenParts(h) {
+  if (!h.measured) return `not measured: most likely ${hiddenCauses().slice(0, 2).join(" or ")}`;
+  const L = S.meta.hidLabels || [], parts = [0, 1, 2, 3].filter(i => S.root.v[i] > 0).map(i => `${fmtBytes(S.root.v[i])} ${L[i].toLowerCase()}`);
+  if (h.residual > Math.max(h.mon.bytes * 0.005, 64 << 20)) parts.push(`${fmtBytes(h.residual)} in no listing`);
+  return parts.join(", ") || "nothing measured";
 }
 // avgRate is the scanned data's list price per GiB-month.
 function avgRate() {
@@ -1132,7 +1158,7 @@ function hiddenCost(h) {
   if (!rt) return 0;
   const known = sum(h.tiers);
   if (known <= 0) return (h.gap / 2 ** 30) * avgRate();
-  return h.tiers.reduce((a, b, t) => a + (b / 2 ** 30) * (rt[t] || rt[1]), 0) * (h.gap / known);
+  return h.tiers.reduce((a, b, t) => a + (b / 2 ** 30) * (rt[t] || rt[1]), 0) * (h.gap / known); // tiers give the mix; the gap is what's billed
 }
 // Notes are one line each, and each can be hidden for this account until the app restarts.
 function renderNotes() {
@@ -1140,7 +1166,8 @@ function renderNotes() {
   if (!el) return;
   const notes = [];
   const h = hiddenGap();
-  if (h && h.measured && h.hid > 0) notes.push(["hidden", "alert", `<b>${fmtBytes(h.hid)}</b> of hidden data: ${[0, 1, 2, 3].filter(i => S.root.v[i] > 0).map(i => `${fmtBytes(S.root.v[i])} ${(S.meta.hidLabels || [])[i].toLowerCase()}`).join(", ")}.`, `<button class="btn sm" data-card="hidden">Details</button>`]);
+  if (h && h.measured && h.gap > 0) notes.push(["hidden", "alert", `<b>${fmtBytes(h.gap)}</b> of hidden data: ${esc(hiddenParts(h))}.`, `<button class="btn sm" data-card="hidden">Details</button>`]);
+  else if (!h && notComparable()) notes.push(["nocompare", "info", esc(notComparable())]);
   else if (h && !h.measured) notes.push(["hidden", "alert", `<b>${fmtBytes(h.gap)}</b> is billed but not in listings: most likely ${hiddenCauses().slice(0, 2).join(" or ")}.`, `${LIVE ? `<button class="btn sm" data-measure="1">Measure it</button>` : ""}<button class="btn sm" data-card="hidden">Details</button>`]);
   if (m.partial) notes.push(["partial", "alert", "The scan was stopped early, so these numbers are incomplete."]);
   if (m.errors) notes.push(["errors", "alert", `${fmtInt(m.errors)} folders could not be listed completely (marked ⚠). First: ${esc((m.errorSamples || [])[0] || "")}`]);
@@ -1860,24 +1887,58 @@ function deleteDialog(items) {
   }).then(ok => { if (ok) startJob({ kind: "delete", items }); return ok; });
 }
 const kindName = k => (k === "file" ? "this blob" : k === "container" ? "this container" : "this folder");
+// tierOffered says whether a tier can be chosen: with list prices loaded, a
+// tier without a price doesn't exist for the account's redundancy (Archive on
+// ZRS, GZRS and RA-GZRS accounts).
+const tierOffered = t => { const pr = S.prices && S.prices.prices; return !pr || pr.perGB[t] > 0; };
+// versionNote warns that re-tiering versioned blobs can raise the bill.
+function versionNote() {
+  const svc = S.conn && S.conn.svc;
+  return svc && svc.versioning ? `<div class="callout warn">${ic("alert")}<span>Versioning is on. Once a blob's tier is set, Azure bills it in full in the new tier, and its earlier versions in full in theirs, though they shared their data before: this can raise the bill instead of lowering it.</span></div>` : "";
+}
 function tierDialog(items) {
   const [cnt, bytes] = sumOf(items);
   const pr = S.prices && S.prices.prices;
-  const per = t => (pr ? ` · ${unitPrice(pr.perGB[t], pr.currency)} per GiB / month` : "");
-  const fromArchive = items.length > 40 || items.some(i => (i.kind === "file" ? findTier(i) === 4 : true));
+  const per = t => (pr && pr.perGB[t] > 0 ? ` · ${unitPrice(pr.perGB[t], pr.currency)} per GiB / month` : "");
+  const folders = items.some(i => i.kind !== "file");
+  const maybeArchive = items.length > 40 || items.some(i => (i.kind === "file" ? findTier(i) === 4 : true));
+  const radio = (t, sub) => tierOffered(t)
+    ? `<label><input type="radio" name="tier" value="${TIERS[t]}" ${t === 2 ? "checked" : ""}><span><b>${TIERS[t]}${per(t)}</b><small>${sub}</small></span></label>`
+    : `<label class="off"><input type="radio" name="tier" value="${TIERS[t]}" disabled><span><b>${TIERS[t]}</b><small>Not available for ${esc(pr.redundancy)} accounts.</small></span></label>`;
   return dialog({
     title: "Change access tier",
     body: `${itemList(items)}<p class="muted" style="margin:0">${blobs(cnt)} · ${fmtBytes(bytes)} · block blobs only; page and append blobs are skipped.</p>
       <div class="radio-cards">
-        <label><input type="radio" name="tier" value="Hot"><span><b>Hot${per(1)}</b><small>Frequent access. Highest storage price, lowest access price.</small></span></label>
-        <label><input type="radio" name="tier" value="Cool" checked><span><b>Cool${per(2)}</b><small>Infrequent access, kept at least 30 days.</small></span></label>
-        <label><input type="radio" name="tier" value="Cold"><span><b>Cold${per(3)}</b><small>Rare access, kept at least 90 days.</small></span></label>
-        <label><input type="radio" name="tier" value="Archive"><span><b>Archive${per(4)}</b><small>Offline. Reading needs rehydration (hours); kept at least 180 days.</small></span></label>
+        ${radio(1, "Frequent access. Highest storage price, lowest access price.")}
+        ${radio(2, "Infrequent access, kept at least 30 days.")}
+        ${radio(3, "Rare access, kept at least 90 days.")}
+        ${radio(4, "Offline. Reading needs rehydration (hours); kept at least 180 days.")}
       </div>
-      ${fromArchive ? `<label class="field">Rehydration priority <span class="hint">for blobs leaving Archive</span><select class="input" id="dPri"><option>Standard</option><option>High</option></select></label>` : ""}
+      ${folders ? `<label class="check"><input type="checkbox" id="dKeep" checked>Leave blobs already in a cooler tier where they are (choosing Hot moves them all)</label>` : ""}
+      ${maybeArchive ? `<label class="check"><input type="checkbox" id="dReh">Also move archived blobs: they're rehydrated, which takes hours and is charged</label>
+        <label class="field">Rehydration priority <span class="hint">for blobs leaving Archive</span><select class="input" id="dPri"><option>Standard</option><option>High</option></select></label>` : ""}
+      ${versionNote()}
       <div class="callout">${ic("info")}<span>Moving to a cooler tier lowers storage cost but adds per-read costs, and deleting or moving data before the minimum days are up is charged as if it had stayed.</span></div>`,
     actions: [{ label: "Cancel" }, { label: "Change tier", kind: "primary", value: true }],
-  }).then(ok => { if (ok) startJob({ kind: "tier", items, tier: ok.form.tier, priority: ok.form.dPri || "" }); return ok; });
+  }).then(ok => {
+    if (ok) startJob({ kind: "tier", items, tier: ok.form.tier, priority: ok.form.dPri || "", tierOpts: { keepCooler: folders ? !!ok.form.dKeep : false, rehydrate: !!ok.form.dReh } });
+    return ok;
+  });
+}
+// coolTierDialog moves what the Cool-down card counted in a folder: its Hot
+// blobs unchanged for the chosen time, to the chosen tier. Nothing else moves.
+function coolTierDialog(n, th, target, bytes) {
+  const days = [0, 30, 90, 180, 365][th];
+  return dialog({
+    title: "Cool down old Hot data",
+    body: `${itemList([opItem(n)])}<p style="margin:0">Moves the Hot blobs here that haven't changed in ${days}+ days to <b>${TIERS[target]}</b>: ${fmtBytes(bytes)} when scanned. Newer Hot blobs, and blobs in other tiers, stay as they are. Block blobs only.</p>
+      ${versionNote()}
+      <div class="callout">${ic("info")}<span>Reads from ${TIERS[target]} cost more, and moving or deleting a blob within ${[0, 0, 30, 90, 180][target]} days of the change is charged as if it had stayed.</span></div>`,
+    actions: [{ label: "Cancel" }, { label: `Move to ${TIERS[target]}`, kind: "primary", value: true }],
+  }).then(ok => {
+    if (ok) startJob({ kind: "tier", items: [opItem(n)], tier: TIERS[target], priority: "", tierOpts: { from: ["Hot"], olderThanDays: days } });
+    return ok;
+  });
 }
 function findTier(it) { const n = S.root && findNode(it.cont, it.path, "file"); return n ? n.t : -1; }
 
@@ -2435,19 +2496,27 @@ function lifecycleCard(tag) {
   }
   return `<div class="card" id="card-lifecycle"><h3>${ic("layers")}Lifecycle rules${tag("Azure settings")}<button class="btn sm" data-lc="" style="margin-left:auto">Build a rule…</button></h3>${body}</div>`;
 }
+// Rule names are letters and digits only: Azure rejects others.
 const LC_PRESETS = {
-  versions: { name: "delete-old-versions", label: "Clean up old versions", rule: { versions: 30 } },
-  cool: { name: "cool-down", label: "Cool down unchanged data", rule: { cool: 90 } },
-  snapshots: { name: "delete-old-snapshots", label: "Delete old snapshots", rule: { snapshots: 30 } },
-  backups: { name: "expire-backups", label: "Expire old backups", rule: { delete: 90 } },
+  versions: { name: "deleteOldVersions", label: "Clean up old versions", rule: { versions: 30 } },
+  cool: { name: "coolDown", label: "Cool down unchanged data", rule: { cool: 90 } },
+  snapshots: { name: "deleteOldSnapshots", label: "Delete old snapshots", rule: { snapshots: 30 } },
+  backups: { name: "expireBackups", label: "Expire old backups", rule: { delete: 90 } },
 };
-function newRule(preset, prefixes) {
+// scanScope is the scanned container or folder as a rule prefix; "" for a whole-account scan.
+function scanScope() {
+  const m = S.meta;
+  return m && m.cont ? m.cont + "/" + (m.prefix || "") : "";
+}
+function newRule(preset, prefixes, overrides) {
   const p = LC_PRESETS[preset] || {};
-  return { name: p.name || "wastegate-rule", prefixes: prefixes || [], by: "modified", cool: 0, cold: 0, archive: 0, delete: 0, versions: 0, snapshots: 0, ...(p.rule || {}) };
+  // On a container or folder scan the preview covers that scope only, so the rule does too unless changed.
+  const pre = prefixes && prefixes.length ? prefixes : scanScope() ? [scanScope()] : [];
+  return { name: p.name || "wastegateRule", prefixes: pre, by: "modified", cool: 0, cold: 0, archive: 0, delete: 0, versions: 0, snapshots: 0, ...(p.rule || {}), ...(overrides || {}) };
 }
 // lifecycleBuilder edits rules and shows, as they change, what they would do now.
-function lifecycleBuilder(preset, prefixes) {
-  const st = { rules: [newRule(preset, prefixes)], sim: null, seq: 0 };
+function lifecycleBuilder(preset, prefixes, overrides) {
+  const st = { rules: [newRule(preset, prefixes, overrides)], sim: null, seq: 0 };
   const svcNow = () => (S.conn && S.conn.svc) || {}; // account settings can arrive after the dialog opens
   dialog({ title: "Lifecycle rules for " + (S.conn.account || ""), size: "full", body: `<div class="lcb"><div class="lc-rules" id="lcRules"></div><div class="lc-sim" id="lcSim"></div></div>`,
     actions: [{ label: "Close" }, { label: `Apply to ${S.conn.account}…`, kind: "primary", id: "lcApply" }],
@@ -2465,7 +2534,7 @@ function lifecycleBuilder(preset, prefixes) {
       ${st.rules.map((r, i) => `<div class="lc-rule"><div class="lc-head"><input class="input" data-name="${i}" value="${esc(r.name)}" title="Rule name" spellcheck="false">${st.rules.length > 1 ? `<button type="button" class="btn ghost sm iconbtn" data-del="${i}" title="Remove this rule">${ic("x")}</button>` : ""}</div>
         <label class="field">Applies to<input class="input" data-pre="${i}" value="${esc(r.prefixes.join(", "))}" placeholder="the whole account, or container/folder/, … (comma-separated)" spellcheck="false"></label>
         <div class="lc-group"><b>Current blobs</b> <select class="input lc-by" data-by="${i}"><option value="modified" ${r.by !== "created" ? "selected" : ""}>by days since last change</option><option value="created" ${r.by === "created" ? "selected" : ""}>by days since creation</option></select>
-          ${field(i, "cool", "Move to Cool after", "")}${field(i, "cold", "Move to Cold after", "")}${field(i, "archive", "Move to Archive after", "offline until rehydrated")}${field(i, "delete", "Delete after", "")}</div>
+          ${field(i, "cool", "Move to Cool after", "")}${field(i, "cold", "Move to Cold after", "")}${tierOffered(4) ? field(i, "archive", "Move to Archive after", "offline until rehydrated") : `<label class="lc-f off"><input type="checkbox" disabled><span>Move to Archive after</span><span class="faint">not available for ${esc(S.prices.prices.redundancy)} accounts</span></label>`}${field(i, "delete", "Delete after", "")}</div>
         <div class="lc-group"><b>Previous versions</b>${field(i, "versions", "Delete after", svcNow().versioning ? "versioning is on" : "versioning is off")}</div>
         <div class="lc-group"><b>Snapshots</b>${field(i, "snapshots", "Delete after", "")}</div></div>`).join("")}
       <button type="button" class="btn sm" id="lcAdd">${ic("layers")}Add a rule</button>`;
@@ -2495,9 +2564,11 @@ function lifecycleBuilder(preset, prefixes) {
     const seq = ++st.seq;
     $("#lcSim") && ($("#lcSim").innerHTML = `<div class="empty"><span class="spinner"></span>Simulating on every blob…</div>`);
     let sim;
-    try { sim = await api("/api/lifecycle/simulate", { rules: st.rules }); } catch (e) { if ($("#lcSim")) $("#lcSim").innerHTML = `<div class="empty">${ic("alert")}${esc(e.message)}</div>`; return; }
+    try { sim = await api("/api/lifecycle/simulate", { rules: st.rules }); } catch (e) { st.sim = null; st.simErr = e.message; if ($("#lcSim")) $("#lcSim").innerHTML = `<div class="empty">${ic("alert")}${esc(e.message)}</div>`; return; }
+    st.simErr = "";
     if (seq !== st.seq || !$("#lcSim")) return;
     st.sim = sim;
+    st.simFor = JSON.stringify(st.rules);
     $("#lcSim").innerHTML = simHTML(sim);
     $("#lcCopy") && ($("#lcCopy").onclick = e => { e.preventDefault(); copy(JSON.stringify(sim.policy, null, 2)); });
     $$("[data-measure]", $("#lcSim")).forEach(b => (b.onclick = () => { closeDialog(); measureHidden(); }));
@@ -2532,20 +2603,33 @@ function lifecycleBuilder(preset, prefixes) {
   }
 }
 async function applyRules(st) {
+  const bad = st.rules.find(r => !/^[A-Za-z0-9]{1,256}$/.test(r.name || ""));
+  if (bad) { toast(`Rule names can only hold letters and digits: "${bad.name}" won't be accepted by Azure`, "alert"); return; }
+  if (st.simFor !== JSON.stringify(st.rules)) { // the preview is for earlier rules: bring it up to date first
+    clearTimeout(st.timer);
+    try { st.sim = await api("/api/lifecycle/simulate", { rules: st.rules }); st.simFor = JSON.stringify(st.rules); st.simErr = ""; }
+    catch (e) { st.sim = null; st.simErr = e.message; }
+  }
   const sim = st.sim, deletesCurrent = st.rules.some(r => r.delete > 0), acct = S.conn.account;
-  if (!sim) return;
+  if (!sim) { toast("The rules can't be previewed, so they aren't applied: " + (st.simErr || "no preview"), "alert"); return; }
+  const scope = scanScope(), wide = scope ? st.rules.filter(r => !r.prefixes.length || r.prefixes.some(p => !p.startsWith(scope))) : [];
+  const hiddenUncounted = !sim.measured && st.rules.some(r => r.versions || r.snapshots);
+  const confirmTyped = deletesCurrent || wide.length > 0;
   const names = st.rules.map(r => r.name || "(unnamed)");
   const existing = ((S.lc && S.lc.policy && S.lc.policy.rules) || []).map(r => r.name);
   const replaced = names.filter(n => existing.includes(n));
   const ok = await dialog({
     title: `Apply ${st.rules.length === 1 ? "this rule" : st.rules.length + " rules"} to ${acct}`, wide: true,
     body: `<p style="margin:0">Azure will then, about once a day: ${esc(st.rules.map(r => lcSummary(lcPolicyRule(r))).join(" · "))}.</p>
-      <p class="muted" style="margin:0">Today that means ${fmtInt(sim.delete.count + sim.delVersions.count + sim.delSnapshots.count)} items deleted (${fmtBytes(sim.delete.bytes + sim.delVersions.bytes + sim.delSnapshots.bytes)}) and ${fmtInt(sim.toCool.count + sim.toCold.count + sim.toArchive.count)} moved to a cooler tier.${existing.length ? ` The account's other rules stay${replaced.length ? `; ${esc(replaced.join(", "))} ${replaced.length === 1 ? "is" : "are"} replaced` : ""}.` : ""}</p>
-      ${deletesCurrent ? `<div class="callout danger">${ic("alert")}<span>These rules delete current blobs, not just old versions.</span></div>${field("dConfirm", `Type ${acct} to confirm`, { ph: acct })}` : ""}`,
-    actions: [{ label: "Cancel" }, { label: "Apply rules", kind: deletesCurrent ? "danger" : "primary", value: true }],
+      <p class="muted" style="margin:0">${wide.length ? "In the scanned scope, today" : "Today"} that means ${fmtInt(sim.delete.count + sim.delVersions.count + sim.delSnapshots.count)} items deleted (${fmtBytes(sim.delete.bytes + sim.delVersions.bytes + sim.delSnapshots.bytes)}) and ${fmtInt(sim.toCool.count + sim.toCold.count + sim.toArchive.count)} moved to a cooler tier.${existing.length ? ` The account's other rules stay${replaced.length ? `; ${esc(replaced.join(", "))} ${replaced.length === 1 ? "is" : "are"} replaced` : ""}.` : ""}</p>
+      ${hiddenUncounted ? `<div class="callout warn">${ic("alert")}<span>This scan didn't list previous versions and snapshots, so how many of them these rules delete isn't known: none are counted above.</span></div>` : ""}
+      ${wide.length ? `<div class="callout danger">${ic("alert")}<span>${esc(wide.map(r => r.name).join(", "))} ${wide.length === 1 ? "reaches" : "reach"} beyond ${esc(scope)}, the part of the account this scan covers${wide.some(r => !r.prefixes.length) ? ": with no \"Applies to\", a rule acts on the whole account" : ""}. What it does there isn't previewed.</span></div>` : ""}
+      ${deletesCurrent ? `<div class="callout danger">${ic("alert")}<span>These rules delete current blobs, not just old versions.</span></div>` : ""}
+      ${confirmTyped ? field("dConfirm", `Type ${acct} to confirm`, { ph: acct }) : ""}`,
+    actions: [{ label: "Cancel" }, { label: "Apply rules", kind: confirmTyped ? "danger" : "primary", value: true }],
   });
   if (!ok) return;
-  if (deletesCurrent && ok.form.dConfirm !== acct) { toast("The name didn't match: nothing was applied", "alert"); return; }
+  if (confirmTyped && ok.form.dConfirm !== acct) { toast("The name didn't match: nothing was applied", "alert"); return; }
   try { await api("/api/lifecycle/apply", { rules: st.rules }); toast("Lifecycle rules applied: Azure starts on them within a day", "check"); loadLifecycle(true); }
   catch (e) { toast("Not applied: " + e.message, "alert"); }
 }
@@ -2748,7 +2832,16 @@ function rates() {
   r[5] = r[0];
   return r;
 }
-function monthlyCost(tb) { const r = rates(); if (!r) return 0; return tb.reduce((a, b, i) => a + (b / 2 ** 30) * (r[i] || 0), 0); }
+function monthlyCost(tb) { const r = rates(); if (!r) return 0; return tb.reduce((a, b, i) => a + tierCost(i, b, r), 0); }
+// tierCost prices one tier's bytes. Blobs without a tier are page blobs, billed
+// on their own meter, up to the page-blob bytes Azure Monitor counts for the
+// account; the rest (append blobs, accounts without tiers) at the Hot rate.
+function tierCost(t, bytes, r) {
+  if (t !== 0) return (bytes / 2 ** 30) * (r[t] || 0);
+  const pt = S.prices && S.prices.prices, mon = S.monitor;
+  const page = pt && pt.pageGB > 0 && mon && !mon.error && mon.types && S.root && S.root.kind === 0 ? Math.min(bytes, mon.types.PageBlob || 0) : 0;
+  return (page > 0 ? (page / 2 ** 30) * pt.pageGB : 0) + ((bytes - page) / 2 ** 30) * (r[0] || 0);
+}
 // picksBy finds the folders where most of a measure sits: from each container
 // it follows a child holding 80% or more of it, then takes the biggest children.
 function picksBy(val, limit = 8) {
@@ -2757,8 +2850,9 @@ function picksBy(val, limit = 8) {
   for (let n of start) {
     if (!val(n)) continue;
     for (;;) { const kids = n.k.filter(k => k.k); const best = kids.reduce((a, k) => (!a || val(k) > val(a) ? k : a), null); if (best && val(best) >= 0.8 * val(n)) n = best; else break; }
-    for (const k of n.k.filter(k => k.k && val(k) > 0).sort((a, b) => val(b) - val(a)).slice(0, 4)) picks.push(k);
-    if (!n.k.some(k => k.k && val(k) > 0)) picks.push(n);
+    const kids = n.k.filter(k => k.k && val(k) > 0);
+    if (!kids.length || val(n) - kids.reduce((a, k) => a + val(k), 0) >= 0.2 * val(n)) picks.push(n); // its own files are a big part
+    else for (const k of kids.sort((a, b) => val(b) - val(a)).slice(0, 4)) picks.push(k);
   }
   return picks.sort((a, b) => val(b) - val(a)).slice(0, limit).map(n => [n, val(n)]);
 }
@@ -2769,8 +2863,9 @@ function coolPicks(minBucket) {
   for (let n of start) {
     if (!old(n)) continue;
     for (;;) { const kids = n.k.filter(k => k.k); const best = kids.reduce((a, k) => (old(k) > old(a || { hb: Z6 }) ? k : a), null); if (best && old(best) >= 0.8 * old(n)) n = best; else break; }
-    for (const k of n.k.filter(k => k.k && old(k) > 0).sort((a, b) => old(b) - old(a)).slice(0, 4)) picks.push(k);
-    if (!n.k.some(k => k.k && old(k) > 0)) picks.push(n);
+    const kids = n.k.filter(k => k.k && old(k) > 0);
+    if (!kids.length || old(n) - kids.reduce((a, k) => a + old(k), 0) >= 0.2 * old(n)) picks.push(n); // its own files are a big part
+    else for (const k of kids.sort((a, b) => old(b) - old(a)).slice(0, 4)) picks.push(k);
   }
   return picks.sort((a, b) => old(b) - old(a)).slice(0, 8).map(n => [n, old(n)]);
 }
@@ -2781,6 +2876,8 @@ function billedCard(tag) {
   const head = `<h3>${ic("coins")}Billed cost${tag("actual, Azure Cost Management")}</h3>`;
   if (!c || c.loading) return `<div class="card" id="card-cost">${head}<div class="empty"><span class="spinner"></span>Reading the bill…</div></div>`;
   if (!c.lastMonth) return `<div class="card" id="card-cost">${head}<p>${esc(c.error || "No billed costs found for this account.")}</p></div>`;
+  if (!c.error && !(c.lastMonth.rows || []).length && !((c.monthToDate && c.monthToDate.rows) || []).length)
+    return `<div class="card" id="card-cost">${head}<p>Cost Management shows no charges for this account in ${esc(monthName(c.lastMonth.from))} or this month so far.</p></div>`;
   const lm = c.lastMonth, mtd = c.monthToDate, groups = costGroups(lm), gm = new Map(costGroups(mtd).map(g => [g.name, g.cost]));
   return `<div class="card wide" id="card-cost">${head}
     <div class="lead">${money(lm.total, lm.currency)}<span class="muted" style="font-size:14px;font-weight:500"> in ${esc(monthName(lm.from))}${mtd ? ` · ${money(mtd.total, mtd.currency)} so far this month (${esc(dayRange(mtd))})` : ""}</span></div>
@@ -2825,9 +2922,9 @@ function healthCard(tag) {
   const sec = (title, rows, empty) => `<div class="dsec"><h4 class="minihead">${title}</h4>${rows.length ? `<div class="drows">${rows.join("")}</div>` : `<p class="faint">${empty}</p>`}</div>`;
   const feeds = is.feeds.slice(0, 8).map(x => `<div>${ic(x.kind === "series" ? "file" : "folder")}<span class="tx">${link(x)}${x.kind === "series" ? ` <span class="faint">${esc(x.pattern)}</span>` : x.key ? ` <span class="faint">by ${esc(x.key)}</span>` : ""}</span><span class="dwhy">${feedIssues(x).join(" · ")}</span><span class="muted">${x.last ? `${x.cadence ? esc(x.cadence) + ", " : ""}last ${esc(x.last)}` : `${fmtInt(x.parts)} partitions`}</span></div>`);
   const healthy = (d.partitions || []).length + (d.series || []).filter(s => !s.backup).length - is.feeds.length;
-  const small = (d.small || []).slice(0, 6).map(x => `<div>${ic("folder")}<span class="tx">${link(x)}</span><span class="dwhy">${fmtInt(x.files)} ${x.ext ? "." + esc(x.ext) : ""} files averaging ${fmtBytes(x.bytes / x.files)}</span><span class="muted">${fmtBytes(x.bytes)}</span></div>`);
+  const small = (d.small || []).slice(0, 6).map(x => `<div>${ic("folder")}<span class="tx">${link(x)}</span><span class="dwhy">${fmtInt(x.files)} files${x.ext ? `, mostly .${esc(x.ext)},` : ""} averaging ${fmtBytes(x.bytes / x.files)}</span><span class="muted">${fmtBytes(x.bytes)}</span></div>`);
   const backups = is.backups.slice(0, 6).map(x => `<div>${ic("layers")}<span class="tx">${link(x)} <span class="faint">${esc(x.pattern)}</span></span><span class="dwhy">${fmtInt(x.files)} ${x.cadence ? x.cadence + " " : ""}copies since ${esc(x.first)}</span><span class="muted">${fmtBytes(x.bytes)}</span></div>`);
-  const empty = (d.empty || []).slice(0, 6).map(x => `<div>${ic("alert")}<span class="tx">${link(x)}</span><span class="dwhy">${fmtInt(x.files)} ${x.why === "empty" ? "empty" : "empty or invalid"} ${x.files === 1 ? "file" : "files"}: ${esc(x.sample.join(", "))}${x.files > x.sample.length ? "…" : ""}</span></div>`);
+  const empty = (d.empty || []).slice(0, 6).map(x => `<div>${ic("alert")}<span class="tx">${link(x)}</span><span class="dwhy">${fmtInt(x.files)} ${x.why === "empty" ? "empty" : x.why === "invalid parquet" ? "invalid Parquet" : "empty or invalid"} ${x.files === 1 ? "file" : "files"}: ${esc(x.sample.join(", "))}${x.files > x.sample.length ? "…" : ""}</span></div>`);
   const czKey = x => x.cont + "|" + x.path, czOf = x => (S.cz || {})[czKey(x)];
   const czText = x => {
     const r = czOf(x);
@@ -2836,7 +2933,7 @@ function healthCard(tag) {
     if (r.error) return ` <span class="faint" title="${esc(r.error)}">not measured</span>`;
     return ` · gzip: ${fmtPct(r.ratio * 100)} of the size, saves ≈ <b>${fmtBytes(r.savedBytes)}</b>${rates() ? ` (${money((r.savedBytes / 2 ** 30) * avgRate(), S.prices.prices.currency)}/mo)` : ""} <span class="faint" title="${fmtBytes(r.readBytes)} read from ${fmtInt(r.files)} of ${fmtInt(r.textFiles)} files, spread across the folder">from ${fmtInt(r.files)} files</span>`;
   };
-  const text = (d.uncompressed || []).slice(0, 6).map(x => `<div>${ic("file")}<span class="tx">${link(x)}</span><span class="dwhy">${fmtBytes(x.bytes)} of .${esc(x.ext)}${x.oldBytes ? `, ${fmtPct(pct(x.oldBytes, x.bytes))} unchanged for 30+ days` : ""}${czText(x)}</span><span class="muted">${fmtInt(x.files)} files</span></div>`);
+  const text = (d.uncompressed || []).slice(0, 6).map(x => `<div>${ic("file")}<span class="tx">${link(x)}</span><span class="dwhy">${fmtBytes(x.bytes)} of text, mostly .${esc(x.ext)}${x.oldBytes ? `, ${fmtPct(pct(x.oldBytes, x.bytes))} unchanged for 30+ days` : ""}${czText(x)}</span><span class="muted">${fmtInt(x.files)} files</span></div>`);
   return `<div class="card wide" id="card-data">${head}
     <p>${is.count ? `${fmtInt(is.count)} ${is.count === 1 ? "thing" : "things"} to look at` : "Nothing looks wrong"}, as of ${esc(d.day)}.${d.complete ? "" : " Only blobs kept by name were checked: scan again for every blob."}</p>
     <div class="dgrid">
@@ -2998,7 +3095,7 @@ function deltaCard(tag) {
   const rel = t => { const f = full({ cont: t.cont, path: t.path }) || t.cont; return pre && f.startsWith(pre) && f.length > pre.length ? f.slice(pre.length) : f; };
   const link = t => `<a class="dlink" data-go="${esc(t.cont)}|${esc(t.path)}" title="${esc(full({ cont: t.cont, path: t.path }))}">${esc(rel(t))}</a>`;
   return `<div class="card wide" id="card-delta"><h3>${ic("layers")}Delta tables${tag("measured, from the listing")}</h3>
-    <p>${fmtInt(ts.length)} ${ts.length === 1 ? "table" : "tables"} · ${fmtBytes(data)} of data${total ? ` (${fmtPct(pct(data, total))} of the account)` : ""} · ${fmtBytes(logSize)} of transaction logs. ${chips}</p>
+    <p>${fmtInt(ts.length)} ${ts.length === 1 ? "table" : "tables"} · ${fmtBytes(data)} of data${total ? ` (${fmtPct(pct(data, total))} of ${S.root.kind === 0 ? "the account" : "this scan"})` : ""} · ${fmtBytes(logSize)} of transaction logs. ${chips}</p>
     <div class="drun">${!LIVE ? "" : run ? `<span class="spinner"></span><span>Reading logs: ${fmtInt(run.done)} of ${fmtInt(run.total)}</span><button class="btn ghost sm" id="deltaStop">Stop</button>`
       : tot.read < ts.length ? `<button class="btn sm" id="deltaReadAll">${ic("layers")}Read ${tot.read ? "the other " + fmtInt(ts.length - tot.read) : "all " + fmtInt(ts.length)} logs</button><span class="faint">Finds what VACUUM can remove and files that are missing. A few small reads per table.</span>` : ""}
       ${tot.read ? `<span>${fmtInt(tot.read)} read: <b>${fmtBytes(tot.now)}</b> VACUUM can remove now${tot.later ? `, ${fmtBytes(tot.later)} more after retention` : ""}${tot.leftoverN ? ` · ${tot.leftover ? fmtBytes(tot.leftover) + " in " : ""}${fmtInt(tot.leftoverN)} ${tot.leftoverN === 1 ? "folder" : "folders"} with an empty log` : ""}${tot.missing ? ` · <span class="pill bad">${fmtInt(tot.missing)} files missing</span>` : ""}</span>` : ""}</div>
@@ -3014,7 +3111,7 @@ function deltaCard(tag) {
       <td class="dtags">${LIVE ? `<button class="btn ghost sm iconbtn" data-dinfo="${esc(dkey(t))}" title="Table details">${ic("info")}</button>` : ""}${t.icebergFiles ? `<span class="tag" title="Iceberg metadata beside the log (${fmtInt(t.icebergFiles)} files, ${fmtBytes(t.icebergBytes)}): Iceberg engines can read this table. Not counted as data.">Iceberg</span>` : ""}${t.issues.map(k => `<span class="tag ${k === "stale" ? "" : "warn"}" title="${esc(DELTA_ISSUES[k][1])}">${esc(DELTA_ISSUES[k][0])}</span>`).join("")}</td></tr>`).join("")}
     </tbody></table></div>
     ${ts.length > 12 ? `<button class="btn ghost sm" id="deltaAll">${all ? "Show the largest 12" : `Show all ${fmtInt(ts.length)} tables`}</button>` : ""}
-    <p class="faint">Data sizes count every file in the table's folder, including files the table no longer uses until VACUUM removes them.</p></div>`;
+    <p class="faint">Data sizes count every file in the table's folder, including files the table no longer uses until VACUUM removes them. What VACUUM can remove is what a full VACUUM removes (Spark's default, and Fabric's): every file no version within the retention period uses, logged or not. VACUUM LITE, and delta-rs by default, remove only files the log still lists as removed, which can be much less.</p></div>`;
 }
 
 // ---------- what changed: growth (Azure Monitor) and the previous saved scan ----------
@@ -3046,19 +3143,20 @@ function changesCard(tag) {
   let growth = "";
   if (h && h.points && h.points.length >= 2) {
     const p = h.points, first = p[0].b, last = p[p.length - 1].b, days = Math.max(1, (Date.parse(p[p.length - 1].t) - Date.parse(p[0].t)) / 86400000);
-    growth = `<div class="growth"><div><b>${fmtBytes(first)} → ${fmtBytes(last)}</b> <span class="muted">billed capacity over ${fmtInt(Math.round(days))} days (Azure Monitor): ${fmtDelta(last - first)}, about ${fmtDelta((last - first) / days)} a day</span></div>${sparkline(p)}</div>`;
+    growth = `<div class="growth"><div><b>${fmtBytes(first)} → ${fmtBytes(last)}</b> <span class="muted">billed capacity of ${S.root && S.root.kind !== 0 ? "the whole account" : "the account"} over ${fmtInt(Math.round(days))} days (Azure Monitor): ${fmtDelta(last - first)}, about ${fmtDelta((last - first) / days)} a day</span></div>${sparkline(p)}</div>`;
   }
   let body;
   if (!c || c.loading) body = `<div class="empty"><span class="spinner"></span>Comparing with the previous scan…</div>`;
   else if (c.error) body = `<p>${esc(c.error)}</p>`;
-  else if (c.none) body = `<p class="muted">No earlier saved scan of ${esc(S.meta.scope)} yet. Each scan is saved on this PC, so the next one is compared with this.</p>`;
+  else if (c.incomplete) body = `<p class="muted">${esc(c.incomplete)}</p>`;
+  else if (c.none) body = `<p class="muted">${(S.st && S.st.settings && S.st.settings.keepScans === false) ? `Saving scans is off in settings, so there's nothing to compare ${esc(S.meta.scope)} with.` : `No earlier complete scan of ${esc(S.meta.scope)} saved yet. Complete scans are saved on this PC, so the next one is compared with this.`}</p>`;
   else {
     for (const k of ["growing", "shrinking", "topAdded", "topDeleted", "topModified"]) c[k] = c[k] || [];
     const since = Date.parse(c.from) / 1000, cb = (x, label) => `<div class="fact"><small>${label}</small><b>${fmtInt(x.count)}</b><small>${fmtBytes(x.bytes)}</small></div>`;
     const flist = (list, sign) => list.slice(0, 8).map((f, i) => `<div data-cf="${sign}${i}">${ic("folder")}<span class="tx">${esc(full({ cont: f.cont, path: f.path }))}</span><span class="muted">${fmtDelta(f.new - f.old)}</span></div>`).join("");
     const blist = list => list.slice(0, 10).map(b => `<div>${ic("file")}<span class="tx" title="${esc(b.cont + "/" + b.path)}">${esc(b.cont + "/" + b.path)}</span><span class="muted">${b.old ? fmtBytes(b.old) + " → " : ""}${fmtBytes(b.size)}</span></div>`).join("");
     const nothing = c.complete && !c.added.count && !c.deleted.count && !c.modified.count && c.newHidden === c.oldHidden;
-    body = `<p>${nothing ? `Nothing changed since the scan of <b>${esc(fmtDate(since))}</b> (${esc(ago(since))}): every blob is the same.` : `Since the scan of <b>${esc(fmtDate(since))}</b> (${esc(ago(since))}): ${fmtDelta(c.newBytes - c.oldBytes)} and ${signedInt(c.newBlobs - c.oldBlobs)} blobs${c.newHidden || c.oldHidden ? `, hidden data ${fmtDelta(c.newHidden - c.oldHidden)}` : ""}.`}${c.complete ? "" : " Folder totals only: one of the scans has no blob index."}</p>
+    body = `<p>${nothing ? `Nothing changed since the scan of <b>${esc(fmtDate(since))}</b> (${esc(ago(since))}): every blob is the same.` : `Since the scan of <b>${esc(fmtDate(since))}</b> (${esc(ago(since))}): ${fmtDelta(c.newBytes - c.oldBytes)} and ${signedInt(c.newBlobs - c.oldBlobs)} blobs${c.newHidden >= 0 && c.oldHidden >= 0 && (c.newHidden || c.oldHidden) ? `, hidden data ${fmtDelta(c.newHidden - c.oldHidden)}` : ""}.`}${c.complete ? "" : " Folder totals only: one of the scans has no blob index."}</p>
       ${c.complete ? `<div class="facts cfacts">${cb(c.added, "Added")}${cb(c.deleted, "Deleted")}<div class="fact"><small>Modified</small><b>${fmtInt(c.modified.count)}</b><small>${fmtDelta(c.modDelta)} net</small></div></div>` : ""}
       <div class="dgrid">
         <div class="dsec"><h4 class="minihead">Grew most</h4>${c.growing.length ? `<div class="minilist">${flist(c.growing, "g")}</div>` : `<p class="faint">Nothing grew.</p>`}</div>
@@ -3087,26 +3185,27 @@ function hiddenCard(h, rt, approx, tag) {
   }
   const row = (label, bytes, count, cls = "") => `<tr class="${cls}"><td>${label}</td><td class="num">${count == null ? "" : fmtInt(count)}</td><td class="num" title="${exact(bytes)}">${fmtBytes(bytes)}</td></tr>`;
   const res = h.residual, tol = Math.max(mon.bytes * 0.005, 64 << 20);
+  const shared = r.v[0] + r.v[1] + r.v[2] > 0, hns = S.conn && S.conn.hns, delDirs = hns && m.hiddenMeasured ? m.dirEntries || 0 : 0;
   const why = Math.abs(res) <= tol ? `The listing and Azure Monitor agree to within ${fmtBytes(Math.abs(res))}.`
-    : res < 0 ? `The listing adds up to more than Azure Monitor counts. Versions and snapshots that share unchanged blocks with their blob are billed once, so they cost less than their listed size. Changes since Azure Monitor's last data point also show here.`
-    : `Azure Monitor counts more than any listing shows: uncommitted blocks${S.conn && S.conn.hns ? ", the contents of soft-deleted Data Lake folders" : ""} and changes since its last data point.`;
-  // Append and page blobs have no tier; Azure Monitor counts them under the account's default tier.
-  const def = Math.max(1, ["", "hot", "cool", "cold", "archive"].indexOf(((S.conn && S.conn.info && S.conn.info.accessTier) || "Hot").toLowerCase()));
+    : res < 0 ? `The listing adds up to more than Azure Monitor counts.${shared ? " Versions and snapshots that share unchanged blocks with their blob are billed once, so they cost less than their listed size." : ""} Data written after Azure Monitor took its daily figure shows here too.`
+    : `Azure Monitor counts more than any listing shows: ${[hns && (delDirs ? `the contents of ${fmtInt(delDirs)} soft-deleted Data Lake folder${delDirs === 1 ? "" : "s"}, which listings can't show` : "the contents of soft-deleted Data Lake folders, which listings can't show"), "uncommitted blocks", "soft-deleted containers and the $logs container", "data deleted after Azure Monitor took its daily figure"].filter(Boolean).join(", ")}.`;
+  // Blobs without a tier (page and append blobs, accounts without tiers) are in
+  // Azure Monitor's untiered bucket, as listings show them: compared row to row.
   const tierItems = t => (r.tc[t] || 0) + (r.vtc[t] || 0);
-  const listedTier = t => (r.tb[t] || 0) + (r.vt[t] || 0) + ITEM_OVERHEAD * tierItems(t) + (t === def ? (r.tb[0] || 0) + (r.vt[0] || 0) + ITEM_OVERHEAD * tierItems(0) : 0);
-  const tiers = [1, 2, 3, 4, 5].filter(t => listedTier(t) + ((mon.tiers || Z6)[t] || 0) > 0);
-  const tierTable = mon.tiers && tiers.length ? `<table class="recon"><thead><tr><th>Tier</th><th class="num">Listed</th><th class="num">Azure Monitor</th><th class="num">Difference</th></tr></thead><tbody>${tiers.map(t => { const lst = listedTier(t); return `<tr><td>${TIERS[t]}${t === def && r.tb[0] + r.vt[0] > 0 ? `<br><small class="faint">incl. ${fmtBytes(r.tb[0] + r.vt[0])} without a tier (append, page blobs)</small>` : ""}</td><td class="num" title="${exact(lst)}">${fmtBytes(lst)}</td><td class="num" title="${exact(mon.tiers[t])}">${fmtBytes(mon.tiers[t])}</td><td class="num">${fmtDelta(mon.tiers[t] - lst)}</td></tr>`; }).join("")}</tbody></table>` : "";
+  const listedTier = t => (r.tb[t] || 0) + (r.vt[t] || 0) + ITEM_OVERHEAD * tierItems(t);
+  const tiers = [1, 2, 3, 4, 0, 5].filter(t => listedTier(t) + ((mon.tiers || Z6)[t] || 0) > 0);
+  const tierTable = mon.tiers && tiers.length ? `<table class="recon"><thead><tr><th>Tier</th><th class="num">Listed</th><th class="num">Azure Monitor</th><th class="num">Difference</th></tr></thead><tbody>${tiers.map(t => { const lst = listedTier(t); return `<tr><td>${TIERS[t]}${t === 0 ? `<br><small class="faint">page and append blobs</small>` : ""}</td><td class="num" title="${exact(lst)}">${fmtBytes(lst)}</td><td class="num" title="${exact(mon.tiers[t])}">${fmtBytes(mon.tiers[t])}</td><td class="num">${fmtDelta(mon.tiers[t] - lst)}</td></tr>`; }).join("")}</tbody></table>` : "";
   // What changed after Azure Monitor's data point and during the scan, exactly.
   const since = S.since && S.since.key === S.monitor.key ? S.since : null, moved = m.moved || { blobs: 0, bytes: 0 };
-  const timing = `<p class="faint">Azure Monitor measures capacity about once a day; ${mon.steady ? "this account's figure hasn't changed in 3 days" : `this figure is from around ${esc(at)}`}. The scan listed each folder between ${esc(fmtDate(m.now))} and ${esc(fmtDate(m.now + m.seconds))}.${since ? ` After Monitor's data point, ${blobs(since.created.blobs)} (${fmtBytes(since.created.bytes)}) were created and ${blobs(since.modified.blobs)} (${fmtBytes(since.modified.bytes)}) written.` : ""}${moved.blobs ? ` ${blobs(moved.blobs)} (${fmtBytes(moved.bytes)}) changed while the scan ran.` : ""}</p>`;
+  const timing = `<p class="faint">Azure Monitor publishes capacity about once a day; ${mon.steady ? "this account's figure hasn't changed in 3 days" : `this figure came out around ${esc(at)}, measured some time before`}. The scan listed each folder between ${esc(fmtDate(m.now))} and ${esc(fmtDate(m.now + m.seconds))}.${since ? ` Since the figure came out, ${blobs(since.created.blobs)} (${fmtBytes(since.created.bytes)}) were created and ${blobs(since.modified.blobs)} (${fmtBytes(since.modified.bytes)}) written; deletions don't show in a listing.` : ""}${moved.blobs ? ` ${blobs(moved.blobs)} (${fmtBytes(moved.bytes)}) changed while the scan ran.` : ""}</p>`;
   hidPicks = picksBy(n => sum(n.v));
   return `<div class="card wide" id="card-hidden">${head}${lead}
     <div class="recon-grid"><div><table class="recon"><thead><tr><th></th><th class="num">Items</th><th class="num">Size</th></tr></thead><tbody>
       ${row("Current blobs", r.s, r.c)}
-      ${[0, 1, 2, 3].map(i => i < 2 && m.versionsUnsupported ? `<tr><td>${esc(L[i])}</td><td class="num faint" colspan="2">not available in Data Lake accounts</td></tr>` : row(esc(L[i]), r.v[i], r.vc[i])).join("")}
-      ${row(`Per-item overhead<br><small class="faint">${ITEM_OVERHEAD} bytes per item, as Azure Monitor counts it</small>`, h.overhead, h.items)}
+      ${[0, 1, 2, 3].map(i => i < 2 && m.versionsUnsupported ? `<tr><td>${esc(L[i])}</td><td class="num faint" colspan="2">${S.conn && S.conn.hns ? "not available in Data Lake accounts" : "this account doesn't list versions"}</td></tr>` : row(esc(L[i]), r.v[i], r.vc[i])).join("")}
+      ${row(`Per-item overhead<br><small class="faint">about ${ITEM_OVERHEAD} bytes per blob, as measured against Azure Monitor</small>`, h.overhead, h.items)}
       ${row("<b>Listed in total</b>", h.listed, null, "total")}
-      ${row(`Azure Monitor<br><small class="faint">${mon.steady ? "unchanged for 3 days" : "measured around " + esc(at)}</small>`, mon.bytes, null)}
+      ${row(`Azure Monitor<br><small class="faint">${mon.steady ? "unchanged for 3 days" : "published around " + esc(at)}</small>`, mon.bytes, null)}
       <tr class="${Math.abs(res) <= tol ? "" : "warn"}"><td>Difference</td><td></td><td class="num" title="${fmtInt(res)} bytes">${fmtDelta(res)}</td></tr>
     </tbody></table>${tierTable}<p>${why}</p>${timing}</div>
     <div>${hidPicks.length ? `<h4 class="minihead">Where it is</h4><div class="minilist">${hidPicks.map(([n, b], i) => `<div data-hp="${i}">${ic("folder")}<span class="tx">${esc(full(ref(n)))}</span><span class="muted">${fmtBytes(b)}</span></div>`).join("")}</div>` : ""}
@@ -3122,7 +3221,7 @@ function renderInsights() {
   if (LIVE && !S.prices) loadPrices();
   const pr = S.prices && S.prices.prices, rt = rates();
   const cur = pr && pr.currency;
-  const th = S.coolTh ?? 2, target = S.coolTo ?? 2;
+  const th = S.coolTh ?? 2, target = tierOffered(S.coolTo ?? 2) ? S.coolTo ?? 2 : 2;
   const hotOld = r.hb.slice(th).reduce((a, b) => a + b, 0);
   const save = rt ? (hotOld / 2 ** 30) * (rt[1] - rt[target]) : 0;
   const picks = coolPicks(th);
@@ -3131,7 +3230,7 @@ function renderInsights() {
   const hg = hiddenGap(), billedBytes = hg ? hg.mon.bytes : r.s;
   if (pr) cost = `<div class="lead">${money(monthlyCost(r.tb) + (hg ? hiddenCost(hg) : 0), cur)}<span class="muted" style="font-size:14px;font-weight:500"> / month</span></div>
       <p>List price for ${fmtBytes(billedBytes)} ${hg ? "as Azure Monitor counts it, hidden data included," : "stored"} in ${esc(pr.region)} (${esc(pr.redundancy)}, ${esc(pr.product)}). Excludes transactions and data transfer.</p>
-      ${[1, 2, 3, 4, 0].filter(t => r.tb[t] > 0).map(t => `<div class="hbar"><span title="${t === 0 ? "Blobs without a tier (such as page blobs) are priced at the Hot rate" : ""}">${TIERS[t]}${t === 0 ? "*" : ""}</span><span class="track"><i style="width:${pct(r.tb[t], billedBytes)}%;background:${tierBg(t)}"></i></span><span class="v">${money((r.tb[t] / 2 ** 30) * rt[t], cur)}</span></div>`).join("")}
+      ${[1, 2, 3, 4, 0].filter(t => r.tb[t] > 0).map(t => `<div class="hbar"><span title="${t === 0 ? (pr.pageGB > 0 ? `Page blobs at the page blob rate (${unitPrice(pr.pageGB, cur)} per GiB / month), as many as Azure Monitor counts; other blobs without a tier at the Hot rate` : "Blobs without a tier (such as page blobs) are priced at the Hot rate") : ""}">${TIERS[t]}${t === 0 ? "*" : ""}</span><span class="track"><i style="width:${pct(r.tb[t], billedBytes)}%;background:${tierBg(t)}"></i></span><span class="v">${money(tierCost(t, r.tb[t], rt), cur)}</span></div>`).join("")}
       ${hg ? `<div class="hbar"><span title="Billed but not in listings, priced at the scanned data's average rate">Hidden</span><span class="track"><i style="width:${pct(hg.gap, billedBytes)}%;background:var(--warning)"></i></span><span class="v">${money(hiddenCost(hg), cur)}</span></div>` : ""}`;
   else if (S.prices && S.prices.needRegion || S.prices && S.prices.error) cost = `<p>${S.prices.error ? esc(S.prices.error) : "Pick the account's region to estimate costs."}</p><select class="input" id="prRegion" style="width:auto"><option value="">Region…</option>${(S.prices.regions || []).map(x => `<option>${esc(x)}</option>`).join("")}</select>`;
   else cost = LIVE ? `<div class="empty"><span class="spinner"></span>Fetching list prices…</div>` : `<p>Open this account in Wastegate to estimate costs.</p>`;
@@ -3168,16 +3267,16 @@ function renderInsights() {
   const issues = (health.match(/class="bad"/g) || []).length;
   const ageLabel = ["", "30+ days", "90+ days", "180+ days", "a year or more"][th];
   const finds = [];
-  if (h && h.measured && h.hid > 0) { const big = [0, 1, 2, 3].sort((a, b) => r.v[b] - r.v[a])[0]; finds.push({ id: "hidden", icon: "alert", usd: rt ? hiddenCost(h) : 0, bytes: h.hid, title: `${fmtBytes(h.hid)} of hidden data`, sub: `Largest part: ${fmtBytes(r.v[big])} of ${(m.hidLabels || [])[big].toLowerCase()}`, val: rt ? approx(hiddenCost(h)) : "", note: "billed now" }); }
+  if (h && h.measured && h.gap > 0) finds.push({ id: "hidden", icon: "alert", usd: rt ? hiddenCost(h) : 0, bytes: h.gap, title: `${fmtBytes(h.gap)} of hidden data`, sub: hiddenParts(h), val: rt ? approx(hiddenCost(h)) : "", note: "billed now" });
   else if (h && !h.measured) finds.push({ id: "hidden", icon: "alert", usd: rt ? hiddenCost(h) : 0, bytes: h.gap, title: `${fmtBytes(h.gap)} billed but not in listings`, sub: "Most likely " + hiddenCauses().slice(0, 2).join(" or ") + ". Not measured yet.", val: rt ? approx(hiddenCost(h)) : "", note: "billed now" });
   if (hotOld > 0) finds.push({ id: "cool", icon: "layers", usd: save, bytes: hotOld, title: `${fmtBytes(hotOld)} of Hot data unchanged for ${ageLabel}`, sub: `Moving it to ${TIERS[target]} lowers its storage cost`, val: rt ? approx(save) : "", note: "could save" });
   if (wasted > 0) finds.push({ id: "dups", icon: "dup", usd: rt ? (wasted / 2 ** 30) * avg : 0, bytes: wasted, title: `${fmtBytes(wasted)} in duplicate copies`, sub: `${fmtInt(dupGroups)} groups of identical blobs`, val: rt ? approx((wasted / 2 ** 30) * avg) : "", note: "could save" });
   // What the account is billed for, by group: the big non-storage lines are findings too.
   const lmc = S.costs && S.costs.lastMonth;
-  if (lmc && lmc.total > 0) for (const g of costGroups(lmc)) if (g.name !== "Storage" && g.cost >= 0.15 * lmc.total) finds.push({ id: "cost", icon: "coins", usd: g.cost, bytes: 0, title: `${g.name}: ${money(g.cost, lmc.currency)} in ${monthName(lmc.from)}`, sub: `${fmtPct(pct(g.cost, lmc.total))} of this account's bill${g.rows.filter(r => r.cost >= 0.005).sort((a, b) => b.cost - a.cost).slice(0, 3).map(r => ` · ${qty(r)} ${r.meter}`).join("")}`, val: money(g.cost, lmc.currency) + " / month", note: "billed" });
+  if (lmc && lmc.total > 0) for (const g of costGroups(lmc)) if (g.name !== "Storage" && g.cost >= 0.15 * lmc.total) finds.push({ id: "cost", icon: "coins", usd: rt && lmc.currency === cur ? g.cost : 0, bytes: 0, title: `${g.name}: ${money(g.cost, lmc.currency)} in ${monthName(lmc.from)}`, sub: `${fmtPct(pct(g.cost, lmc.total))} of this account's bill${g.rows.filter(r => r.cost >= 0.005).sort((a, b) => b.cost - a.cost).slice(0, 3).map(r => ` · ${qty(r)} ${r.meter}`).join("")}`, val: money(g.cost, lmc.currency) + " / month", note: "billed" });
   const dts = (S.diag && S.diag.delta) || [], dIss = dts.filter(t => t.issues.some(k => k !== "stale")), dTot = dts.length ? deltaTotals() : null;
   if (dTot && dTot.now > 0) finds.push({ id: "delta", icon: "trash", usd: rt ? (dTot.now / 2 ** 30) * avg : 0, bytes: dTot.now, title: `${fmtBytes(dTot.now)} of Delta files no table uses`, sub: `VACUUM can remove ${fmtInt(dTot.nowFiles)} files (${fmtInt(dTot.read)} of ${fmtInt(dts.length)} logs read)`, val: rt ? approx((dTot.now / 2 ** 30) * avg) : "", note: rt ? "could save" : "" });
-  finds.sort((a, b) => (rt || lmc ? b.usd - a.usd : b.bytes - a.bytes));
+  finds.sort((a, b) => (rt ? b.usd - a.usd : b.bytes - a.bytes));
   if (S.diag && !S.diag.loading && !S.diag.error) { const di = diagIssues(S.diag); if (di.count) finds.push({ id: "data", icon: "pulse", title: `${fmtInt(di.count)} data layout ${di.count === 1 ? "issue" : "issues"}`, sub: [di.feeds.length && `${di.feeds.length} late or gappy feeds`, S.diag.small.length && `${S.diag.small.length} folders of small files`, di.backups.length && `${di.backups.length} backup series`, S.diag.empty.length && `${S.diag.empty.length} folders with empty files`].filter(Boolean).join(" · "), val: "", note: "" }); }
   if (dIss.length && !(dTot && dTot.now > 0)) finds.push({ id: "delta", icon: "layers", title: `${fmtInt(dIss.length)} Delta ${dIss.length === 1 ? "table needs" : "tables need"} maintenance`, sub: Object.keys(DELTA_ISSUES).filter(k => k !== "stale").map(k => [k, dts.filter(t => t.issues.includes(k)).length]).filter(x => x[1]).map(([k, n]) => `${fmtInt(n)} ${DELTA_ISSUES[k][0].toLowerCase()}`).join(" · "), val: "", note: "" });
   if (issues) finds.push({ id: "health", icon: "shield", title: `${issues} account setting${issues === 1 ? "" : "s"} to review`, sub: "Recovery, security and lifecycle settings", val: "", note: "" });
@@ -3187,13 +3286,13 @@ function renderInsights() {
     cool: `<div class="card" id="card-cool"><h3>${ic("layers")}Cool-down opportunities${tag("estimate")}</h3>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="muted">Hot data not changed in</span>
         <select class="input" id="coolTh" style="width:auto"><option value="1">30+ days</option><option value="2">90+ days</option><option value="3">180+ days</option><option value="4">1+ year</option></select>
-        <span class="muted">moved to</span><select class="input" id="coolTo" style="width:auto"><option value="2">Cool</option><option value="3">Cold</option><option value="4">Archive</option></select></div>
+        <span class="muted">moved to</span><select class="input" id="coolTo" style="width:auto">${[2, 3, 4].filter(tierOffered).map(t => `<option value="${t}">${TIERS[t]}</option>`).join("")}</select></div>
       <div class="lead">${fmtBytes(hotOld)}${rt ? `<span class="muted" style="font-size:14px;font-weight:500"> · saves ${approx(save)}</span>` : ""}</div>
       <p>Based on last-modified dates${svc && svc.lastAccessTracking ? "" : " (last read isn't tracked)"}. Reads from cooler tiers cost more, and minimum storage days apply.${LIVE && S.conn && S.conn.info ? ` <button class="btn sm" data-lc="cool">${ic("layers")}Make it a rule…</button>` : ""}</p>
       ${picks.length ? `<div class="minilist">${picks.map(([n, b], i) => `<div data-cp="${i}">${ic("folder")}<span class="tx">${esc(full(ref(n)))}</span><span class="muted">${fmtBytes(b)}</span>${WR() ? `<button class="btn sm" data-cpt="${i}">Change tier</button>` : ""}</div>`).join("")}</div>` : `<p class="faint">Nothing in Hot is that old.</p>`}
     </div>`,
     dups: `<div class="card" id="card-dups"><h3>${ic("dup")}Duplicates${tag("measured")}</h3>
-      ${dups.length ? `<div class="lead">${fmtBytes(wasted)}<span class="muted" style="font-size:14px;font-weight:500"> in extra copies</span></div><p>${fmtInt(dupGroups)} groups of identical blobs (same size and Content-MD5, 1 MiB and up)${dupGroups > dups.length ? `; the largest ${fmtInt(dups.length)} are listed` : ""}. Blobs uploaded in blocks often have no MD5, so this can miss some.${m.dupsStale ? " Changed since the scan: scan again to refresh." : ""}</p>
+      ${dups.length ? `<div class="lead">${fmtBytes(wasted)}<span class="muted" style="font-size:14px;font-weight:500"> in extra copies</span></div><p>${fmtInt(dupGroups)} groups of identical blobs (same size and Content-MD5, 1 MiB and up)${dupGroups > dups.length ? `; the largest ${fmtInt(dups.length)} are listed` : ""}. Blobs uploaded in blocks often have no MD5, so this can miss some.${m.dupsStale ? " Changed since the scan: scan again to refresh." : ""}${svc && svc.versioning ? " Versioning is on: a deleted copy becomes a previous version and stays billed until that's deleted too." : svc && svc.softDelete ? ` Soft delete keeps a deleted copy, billed, for ${svc.softDeleteDays} days before the saving starts.` : ""}</p>
         <div class="minilist">${dups.slice(0, 8).map((g, i) => `<div data-dup="${i}">${ic("dup")}<span class="tx">${esc(g.paths[0])}</span><span class="muted">${g.count}× ${fmtBytes(g.size)}</span></div>`).join("")}</div>`
       : `<p>No identical blobs of 1 MiB or more found (by Content-MD5).</p>`}</div>`,
     health: health ? `<div class="card" id="card-health"><h3>${ic("shield")}Account health${tag("Azure settings")}</h3><div class="checks">${health}</div></div>` : "",
@@ -3210,7 +3309,7 @@ function renderInsights() {
     ${order.map(id => cards[id]).join("")}
     <div class="card" id="card-storage"><h3>${ic("coins")}Storage cost${tag("estimate, list price")}${curSel}</h3>${cost}</div>
     <div class="card"><h3>${ic("clock")}Data age${tag("measured")}</h3><p>Bytes by last-modified date.</p>${ageBars(r.ab, r.s)}</div>
-    <div class="card"><h3>${ic("info")}This scan${LIVE ? `<button class="btn ghost sm" id="forgetSaved" style="margin-left:auto">Forget saved scans</button>` : ""}</h3>${kv([["Scope", m.scope], ["Signed in with", m.auth], ["Scanned", fmtDate(m.now)], ["Duration", dur(m.seconds)], ["Requests", fmtInt(m.requests)], ["Hidden data", m.hiddenMeasured ? "Measured" + (m.versionsUnsupported ? " (no versions in Data Lake accounts)" : "") : "Not measured"], ["Azure throttling", m.throttles ? `${fmtInt(m.throttles)} busy answers: the scan slowed down and retried` : "None"], ["Changed during the scan", m.moved && m.moved.blobs ? `${blobs(m.moved.blobs)} · ${fmtBytes(m.moved.bytes)}` : "Nothing"], ["Search covers", m.indexed ? "Every blob" : "Largest " + fmtInt(m.topFiles) + " per folder"], ["Saved on this PC", m.fromDisk ? "Opened from a saved scan" : m.saved ? "Yes" : "Saving…"]])}</div>
+    <div class="card"><h3>${ic("info")}This scan${LIVE ? `<button class="btn ghost sm" id="forgetSaved" style="margin-left:auto">Forget saved scans</button>` : ""}</h3>${kv([["Scope", m.scope], ["Signed in with", m.auth], ["Scanned", fmtDate(m.now)], ["Duration", dur(m.seconds)], ["Requests", fmtInt(m.requests)], ["Hidden data", m.hiddenMeasured ? "Measured" + (m.versionsUnsupported ? " (no versions in Data Lake accounts)" : "") : "Not measured"], ["Azure throttling", m.throttles ? `${fmtInt(m.throttles)} busy answers: the scan slowed down and retried` : "None"], ["Changed during the scan", m.moved && m.moved.blobs ? `${blobs(m.moved.blobs)} · ${fmtBytes(m.moved.bytes)}` : "Nothing"], ["Search covers", m.indexed ? "Every blob" : "Largest " + fmtInt(m.topFiles) + " per folder"], ["Saved on this PC", m.fromDisk ? "Opened from a saved scan" : m.saved ? "Yes" : m.partial ? "No: the scan stopped early" : S.st && S.st.settings && S.st.settings.keepScans === false ? "No: saving is off in settings" : "Saving…"]])}</div>
   </div>`;
   $$(".frow", v).forEach(b => (b.onclick = () => showCard(b.dataset.card)));
   $$("[data-measure]", v).forEach(b => (b.onclick = measureHidden));
@@ -3229,7 +3328,11 @@ function renderInsights() {
   const dtab = k => ((S.diag && S.diag.delta) || []).find(t => dkey(t) === k);
   $$("[data-dlog]", v).forEach(b => (b.onclick = () => loadDeltaLog(dtab(b.dataset.dlog), false, 0)));
   $$("[data-dinfo]", v).forEach(b => (b.onclick = () => deltaDetail(dtab(b.dataset.dinfo))));
-  $$("[data-lc]", v).forEach(b => (b.onclick = e => { e.stopPropagation(); lifecycleBuilder(b.dataset.lc, b.dataset.lcp ? b.dataset.lcp.split("|") : []); }));
+  $$("[data-lc]", v).forEach(b => (b.onclick = e => {
+    e.stopPropagation();
+    const over = b.dataset.lc === "cool" ? { cool: 0, [["", "", "cool", "cold", "archive"][target]]: [0, 30, 90, 180, 365][th] } : null;
+    lifecycleBuilder(b.dataset.lc, b.dataset.lcp ? b.dataset.lcp.split("|") : [], over);
+  }));
   $$("[data-hp]", v).forEach(d => (d.onclick = () => { setTab("explorer"); select(hidPicks[+d.dataset.hp][0], true); }));
   $$("[data-cf]", v).forEach(d => (d.onclick = () => { const k = d.dataset.cf, f = (k[0] === "g" ? S.cmp.growing : S.cmp.shrinking)[+k.slice(1)]; const n = findNode(f.cont, f.path, f.path ? "folder" : "container"); if (n) { setTab("explorer"); select(n, true); } else toast("That folder is gone, or summed into a parent in the tree", "info"); }));
   $("#forgetSaved") && ($("#forgetSaved").onclick = async () => { const ok = await dialog({ title: "Forget saved scans", body: `<p style="margin:0">Delete the saved scans of <b>${esc(m.scope)}</b> from this PC? Comparisons start again from the next scan. Nothing in Azure changes.</p>`, actions: [{ label: "Cancel" }, { label: "Forget them", kind: "danger", value: true }] }); if (ok) { await api("/api/saved/forget", { scope: m.scope }); S.cmp = null; toast("Saved scans forgotten", "check"); renderInsights(); } });
@@ -3239,7 +3342,7 @@ function renderInsights() {
   $("#coolTo").onchange = e => { S.coolTo = +e.target.value; renderInsights(); };
   if ($("#prRegion")) $("#prRegion").onchange = async e => { if (!e.target.value) return; await api("/api/settings", { ...settings, region: e.target.value }); S.prices = null; loadPrices({ region: e.target.value }); };
   if ($("#prCur")) $("#prCur").onchange = async e => { await api("/api/settings", { ...settings, currency: e.target.value }); S.st.settings = { ...settings, currency: e.target.value }; S.prices = null; loadPrices(true); };
-  $$("[data-cp]", v).forEach(d => (d.onclick = e => { const n = picks[+d.dataset.cp][0]; if (e.target.closest("[data-cpt]")) { tierDialog([opItem(n)]); return; } setTab("explorer"); select(n, true); }));
+  $$("[data-cp]", v).forEach(d => (d.onclick = e => { const [n, b] = picks[+d.dataset.cp]; if (e.target.closest("[data-cpt]")) { coolTierDialog(n, th, target, b); return; } setTab("explorer"); select(n, true); }));
   $$("[data-dup]", v).forEach(d => (d.onclick = () => dupDialog(dups[+d.dataset.dup])));
 }
 function dupDialog(g) {

@@ -267,7 +267,7 @@ func (r *deltaReader) get(name string, off, n int64) ([]byte, int64, error) {
 // readDeltaLog reads the log of the table in folder n.
 // history is how many recent commits to read for the table's history, beyond
 // those the replay needs.
-func readDeltaLog(ctx context.Context, c *blobClient, n *node, ix *blobIndex, now time.Time, history int) (*deltaReport, error) {
+func readDeltaLog(ctx context.Context, c *blobClient, n *node, ix *blobIndex, now time.Time, history int, partial bool) (*deltaReport, error) {
 	t0 := time.Now()
 	logN := isDeltaTable(n)
 	if logN == nil {
@@ -309,10 +309,14 @@ func readDeltaLog(ctx context.Context, c *blobClient, n *node, ix *blobIndex, no
 		}
 	})
 	if rep.Version < 0 && len(cpParts) == 0 {
-		// No commit at all: a leftover folder (failed or temporary writes). Its
-		// files belong to no table; VACUUM can't run on it, but nothing needs them.
-		rep.NoCommits = true
-		rep.Notes = append(rep.Notes, "_delta_log holds no commits: this folder is not a table, and none of its files are in use.")
+		if partial {
+			rep.Notes = append(rep.Notes, "The scan stopped before it listed this table's log: scan again to read it.")
+		} else {
+			// No commit at all: a leftover folder (failed or temporary writes). Its
+			// files belong to no table; VACUUM can't run on it, but nothing needs them.
+			rep.NoCommits = true
+			rep.Notes = append(rep.Notes, "_delta_log holds no commits: this folder is not a table, and none of its files are in use.")
+		}
 	}
 	// The latest complete checkpoint.
 	var cps []int64
@@ -480,10 +484,17 @@ func readDeltaLog(ctx context.Context, c *blobClient, n *node, ix *blobIndex, no
 	}
 	rep.RetentionHours = retentionHours(rep.Config["delta.deletedFileRetentionDuration"], 7*24)
 	rep.LogRetention = retentionHours(rep.Config["delta.logRetentionDuration"], 30*24)
-	// The files the table uses.
+	// The files the table uses. A path is relative to the table, or an absolute
+	// URI, which may point inside it too.
+	rel := func(p string) (string, bool) {
+		if r, ok := relPath(p); ok {
+			return r, true
+		}
+		return tableRel(p, c.account, n.cont, n.prefix)
+	}
 	used, dvs := map[string]bool{}, map[string]bool{}
 	for _, a := range st.active {
-		p, ok := relPath(a.Path)
+		p, ok := rel(a.Path)
 		if !ok {
 			rep.External++
 			continue
@@ -502,7 +513,7 @@ func readDeltaLog(ctx context.Context, c *blobClient, n *node, ix *blobIndex, no
 			rep.RowsKnown++
 		}
 		if f, ok := a.DeletionVector.file(); ok {
-			if fp, ok := relPath(f); ok {
+			if fp, ok := rel(f); ok {
 				used[fp] = true
 				dvs[fp] = true
 			}
@@ -510,14 +521,14 @@ func readDeltaLog(ctx context.Context, c *blobClient, n *node, ix *blobIndex, no
 	}
 	tomb := map[string]int64{}
 	for p, ts := range st.tomb {
-		if rp, ok := relPath(p); ok {
+		if rp, ok := rel(p); ok {
 			tomb[rp] = ts
 		}
 	}
 	// Set against the listing.
 	retain := int64(rep.RetentionHours * 3600)
 	listed := map[string]bool{}
-	complete := true
+	complete := !partial // a stopped scan didn't reach every folder: a file it didn't list isn't missing
 	var walk func(d *node)
 	ice := icebergMeta(n, ix)
 	if ice != nil {
@@ -587,13 +598,47 @@ func readDeltaLog(ctx context.Context, c *blobClient, n *node, ix *blobIndex, no
 
 // hiddenPath says whether a path has a part starting with _ or . (the log,
 // change data, job markers): VACUUM leaves those alone, and so does this.
+// It follows Delta's VACUUM: a folder or file named with "_" or "." is left
+// alone, except change data (_change_data), Delta's index (_delta_index) and
+// partition folders (_col=value), whose files VACUUM does remove.
 func hiddenPath(p string) bool {
-	for _, s := range strings.Split(p, "/") {
-		if s != "" && (s[0] == '_' || s[0] == '.') {
-			return true
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		if s == "" || (s[0] != '_' && s[0] != '.') {
+			continue
 		}
+		folder := i < len(segs)-1
+		if folder && (strings.HasPrefix(s, "_change_data") || strings.HasPrefix(s, "_delta_index") || strings.Contains(s, "=")) {
+			continue
+		}
+		return true
 	}
 	return false
+}
+
+// tableRel turns an absolute file URI that points inside the table into a path
+// relative to it: abfss://cont@account.dfs.core.windows.net/table/…,
+// wasbs://cont@account.blob.core.windows.net/table/…, or
+// https://account.blob.core.windows.net/cont/table/….
+func tableRel(p, account, cont, prefix string) (string, bool) {
+	u, err := url.Parse(p)
+	if err != nil || u.Host == "" || account == "" {
+		return "", false
+	}
+	var c, path string
+	if u.User != nil && u.User.Username() != "" {
+		c, path = u.User.Username(), strings.TrimPrefix(u.Path, "/")
+	} else {
+		parts := strings.SplitN(strings.TrimPrefix(u.Path, "/"), "/", 2)
+		if len(parts) < 2 {
+			return "", false
+		}
+		c, path = parts[0], parts[1]
+	}
+	if !strings.HasPrefix(strings.ToLower(u.Hostname()), strings.ToLower(account)+".") || !strings.EqualFold(c, cont) || !strings.HasPrefix(path, prefix) {
+		return "", false
+	}
+	return strings.TrimPrefix(path, prefix), true
 }
 
 // relPath turns a log path (relative, URL-encoded) into a listing path.
@@ -1026,7 +1071,7 @@ func (a *app) apiDeltaLog(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
-	rep, err := readDeltaLog(ctx, conn.client, n, ix, res.started, history)
+	rep, err := readDeltaLog(ctx, conn.client, n, ix, res.started, history, res.partial)
 	if err != nil {
 		fail(w, 502, explain(err))
 		return
