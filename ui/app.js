@@ -1000,7 +1000,9 @@ function showCard(id) {
 // Azure Monitor counts everything billed; a listing misses soft-deleted data,
 // versions and snapshots. The difference is hidden but paid for.
 // Billed costs come from Azure Cost Management, per account; they update a few
-// times a day, so one load per account is enough.
+// times a day, so one load per account is enough. When Cost Management asked
+// to wait, the open account asks once more when the wait is over.
+let costTimer = 0;
 async function loadCosts() {
   if (!LIVE || !S.conn || !S.conn.info) { S.costs = null; return; }
   const id = S.conn.info.id;
@@ -1010,6 +1012,12 @@ async function loadCosts() {
   try { c = await api("/api/costs?id=" + encodeURIComponent(id)); } catch (e) { c = { error: e.message }; }
   if (!S.conn || !S.conn.info || S.conn.info.id !== id) return;
   S.costs = { ...c, id };
+  clearTimeout(costTimer);
+  if (c.retryAt) {
+    costTimer = setTimeout(() => {
+      if (S.conn && S.conn.info && S.conn.info.id === id && S.costs && S.costs.id === id) { S.costs = null; loadCosts(); }
+    }, Math.max(1000, Date.parse(c.retryAt) - Date.now() + 1500));
+  }
   renderStrip();
   if (S.tab === "insights") renderInsights();
   if (S.tab === "traffic") renderTraffic();
