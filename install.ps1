@@ -108,5 +108,7 @@ param(
     }
     $v = (Get-Item $exe).VersionInfo.ProductVersion
     Write-Host "Wastegate $v is installed in $InstallDir."
-    if (-not $NoLaunch) { Start-Process $exe }
+    # Start it as a double-click does, through Explorer: started from this window,
+    # Wastegate would share its console and close when the window closes.
+    if (-not $NoLaunch) { Start-Process explorer.exe -ArgumentList "`"$exe`"" }
 }
