@@ -30,7 +30,11 @@ function Repair-Syso([string]$Path) {
 }
 
 $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
-$cvtres = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\cvtres.exe" -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
+# Visual Studio 2022 and later install under Program Files, Build Tools often under Program Files (x86).
+$cvtres = foreach ($root in $env:ProgramFiles, ${env:ProgramFiles(x86)}) {
+    Get-ChildItem "$root\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\cvtres.exe" -ErrorAction SilentlyContinue
+}
+$cvtres = $cvtres | Sort-Object FullName | Select-Object -Last 1
 if ($rc -and $cvtres) {
     $parts = @($Version.Split('.') | ForEach-Object { [int]($_ -replace '\D', '') }) + @(0, 0, 0, 0)
     $commas = ($parts[0..3]) -join ','
@@ -42,7 +46,9 @@ if ($rc -and $cvtres) {
     if ($LASTEXITCODE) { throw "cvtres.exe failed" }
     Repair-Syso "$PSScriptRoot\rsrc_windows_amd64.syso"
     Remove-Item winres\wastegate.rc, winres\wastegate.res
-} elseif (-not (Test-Path rsrc_windows_amd64.syso)) {
+} elseif (Test-Path rsrc_windows_amd64.syso) {
+    Write-Warning "rc.exe or cvtres.exe not found: using the committed rsrc_windows_amd64.syso, so the exe's file properties keep its version"
+} else {
     Write-Warning "rc.exe or cvtres.exe not found: building without an icon"
 }
 
