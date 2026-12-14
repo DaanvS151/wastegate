@@ -296,12 +296,19 @@ func (a *app) apiCapacityHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSONResp(w, map[string]any{"error": "Azure Monitor needs a Microsoft Entra ID sign-in."})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	pts, err := arm.capacityHistory(ctx, id, 30)
+	data, err := a.monitorCache().get("history|"+id, monitorTTL, false, func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		pts, err := arm.capacityHistory(ctx, id, 30)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"points": pts}, nil
+	})
 	if err != nil {
-		writeJSONResp(w, map[string]any{"error": shortErr(err)})
+		writeJSONResp(w, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSONResp(w, map[string]any{"points": pts})
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(data)
 }

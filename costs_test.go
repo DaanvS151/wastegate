@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -164,5 +165,44 @@ func TestCostClientDoesNotRetry(t *testing.T) {
 	_, err := client.queryCosts(context.Background(), testAcct, time.Now())
 	if statusOf(err) != 429 || f.calls.Load() != 1 {
 		t.Errorf("throttled query: %v after %d tries (want one)", err, f.calls.Load())
+	}
+}
+
+// TestMonitorCache: Azure Monitor answers are asked once and kept, on disk
+// too, shared by callers asking at once; a failure is kept for a while.
+func TestMonitorCache(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "monitor.json")
+	var calls atomic.Int64
+	fetch := func() (any, error) {
+		calls.Add(1)
+		time.Sleep(20 * time.Millisecond)
+		return map[string]int{"bytes": 42}, nil
+	}
+	c := newAzureCache(path)
+	c.delay = time.Hour // the test saves when it wants: no timer writing after it ends
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); c.get("capacity|a", monitorTTL, false, fetch) }()
+	}
+	wg.Wait()
+	if d, err := c.get("capacity|a", monitorTTL, false, fetch); err != nil || string(d) != `{"bytes":42}` || calls.Load() != 1 {
+		t.Fatalf("20 callers and a repeat: %d requests (want 1), %s %v", calls.Load(), d, err)
+	}
+	c.saveNow()
+	if newAzureCache(path).get("capacity|a", monitorTTL, false, fetch); calls.Load() != 1 {
+		t.Errorf("after a restart the kept answer was asked for again")
+	}
+	if c.get("capacity|a", monitorTTL, true, fetch); calls.Load() != 2 {
+		t.Errorf("fresh should ask again")
+	}
+	failing := func() (any, error) { calls.Add(1); return nil, errors.New("AuthorizationFailed") }
+	for i := 0; i < 5; i++ {
+		if _, err := c.get("capacity|b", monitorTTL, false, failing); err == nil {
+			t.Fatal("want the failure")
+		}
+	}
+	if calls.Load() != 3 {
+		t.Errorf("a failure was asked again at once: %d requests (want 3)", calls.Load())
 	}
 }
