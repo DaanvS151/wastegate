@@ -166,6 +166,7 @@ type fakeAccount struct {
 	bearerNoData   bool              // an Entra sign-in with no data role: it may list containers (as Reader can), nothing else
 	bearerReqs     atomic.Int64      // requests that came with a bearer token
 	forbidAll      bool              // every container refuses access
+	listRefused    bool              // the account refuses to list its containers
 	keyOff         bool              // the account turns key access off: Shared Key requests are refused
 	keyReqs        atomic.Int64      // requests signed with the account key
 	hns            bool              // with softDelete: deletes answer a deletion ID, as Data Lake does
@@ -276,6 +277,8 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if cont == "" {
 		switch {
+		case q.Get("comp") == "list" && f.listRefused:
+			fakeError(w, 403, "AuthorizationPermissionMismatch")
 		case q.Get("comp") == "list":
 			names := make([]string, 0, len(f.conts))
 			for n := range f.conts {
@@ -1143,7 +1146,7 @@ func TestParseTarget(t *testing.T) {
 	if _, err := parseTarget("My_Account"); err == nil {
 		t.Errorf("bad account name accepted")
 	}
-	acct, base, sas, cont, err := parseSAS("https://acc1.blob.core.windows.net/c1?sv=2024&sig=abc", "", "")
+	acct, base, sas, cont, _, err := parseSAS("https://acc1.blob.core.windows.net/c1?sv=2024&sig=abc", "", "")
 	if err != nil || acct != "acc1" || base != "https://acc1.blob.core.windows.net/" || sas != "sv=2024&sig=abc" || cont != "c1" {
 		t.Errorf("parseSAS = %q %q %q %q %v", acct, base, sas, cont, err)
 	}

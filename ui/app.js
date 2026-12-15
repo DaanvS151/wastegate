@@ -215,7 +215,12 @@ function onEvent(m) {
     case "scan":
       if (m.phase === "progress") { S.scanProg = m; updateScanProgress(); }
       else if (m.phase === "start") { S.scanProg = { blobs: 0, bytes: 0, folders: 0, requests: 0, seconds: 0 }; refreshState(); }
-      else { S.scanProg = null; refreshState(); if (m.error) toast(m.error, "alert"); }
+      else {
+        S.scanProg = null; refreshState();
+        // The account won't list its containers: a container given to this sign-in can still be opened by name.
+        if (m.error && m.kind === "list-refused") { const c = S.st && S.st.conn; toast(m.error, "alert", "Open a container…", () => scanDialog(c ? { name: c.account, id: c.info ? c.info.id : "" } : null)); }
+        else if (m.error) toast(m.error, "alert");
+      }
       break;
     case "tree": reloadTree(); break;
     case "saved": if (S.meta) { S.meta.saved = true; if (S.tab === "insights") renderInsights(); } break;
@@ -298,6 +303,7 @@ const METHODS = [
   { id: "key", icon: "lock", name: "Account key", desc: "One account, full access", entra: false },
   { id: "sas", icon: "link", name: "SAS token or URL", desc: "Scoped, time-limited access", entra: false },
   { id: "conn", icon: "db", name: "Connection string", desc: "Key or SAS in one string", entra: false },
+  { id: "anon", icon: "globe", name: "Public container", desc: "Anonymous, read-only", entra: false },
 ];
 function renderSignin() {
   const st = S.st, a = st.auth;
@@ -315,7 +321,7 @@ function renderSignin() {
     <div class="signin">
       <div class="methods">
         <div><h4>Sign in with Microsoft Entra ID: every account and Fabric workspace you can access</h4><div class="mgrid">${common.map(m => card(m, true)).join("")}</div></div>
-        <div><h4>Connect to one storage account</h4><div class="mgrid three">${METHODS.filter(m => !m.entra).map(m => card(m)).join("")}</div></div>
+        <div><h4>Connect to one storage account</h4><div class="mgrid">${METHODS.filter(m => !m.entra).map(m => card(m)).join("")}</div></div>
         <details class="more-methods" ${more.some(m => m.id === S.method) ? "open" : ""}><summary>${ic("right", "chev")}More ways to sign in<span class="muted">device code, PowerShell, service principal, managed identity…</span></summary><div class="mgrid">${more.map(m => card(m)).join("")}</div></details>
       </div>
       <form class="mform" id="mform" autocomplete="off"></form>
@@ -357,6 +363,7 @@ function renderMethodForm() {
     case "key": body = field("fAccount", "Storage account name", { req: true, ph: "mystorageaccount" }) + field("fKey", "Account key", { type: "password", req: true }) + scope; break;
     case "sas": body = field("fSas", "SAS URL or token", { type: "textarea", req: true, ph: "https://account.blob.core.windows.net/?sv=…  or  sv=…&sig=…" }) + field("fAccount", "Storage account name", { hint: "only for a bare token" }) + scope; break;
     case "conn": body = field("fConn", "Connection string", { type: "textarea", req: true, ph: "DefaultEndpointsProtocol=https;AccountName=…;AccountKey=…" }) + scope; break;
+    case "anon": body = field("fUrl", "Container address", { req: true, ph: "https://account.blob.core.windows.net/container" }) + `<p class="muted" style="margin:0">For a container whose owner allows anonymous access to the container itself, so it can be listed. Read-only: nothing can be changed without signing in.</p>`; break;
   }
   const err = (a.error && a.method === S.method ? `<div class="err">${esc(a.error)}</div>` : "")
     + (S.st.scanErr && !a.signingIn ? `<div class="err">Couldn't scan${S.st.conn ? " " + esc(openName(S.st.conn)) : ""}: ${esc(S.st.scanErr)}</div>` : "");
@@ -376,10 +383,10 @@ const val = id => ($("#" + id) ? $("#" + id).value.trim() : "");
 async function doSignin() {
   const m = S.method;
   const spec = { method: m, tenant: val("fTenant"), clientId: val("fClient"), secret: val("fSecret"), certPath: val("fCert"),
-    account: val("fAccount").toLowerCase(), key: val("fKey"), sas: val("fSas"), conn: val("fConn") };
+    account: val("fAccount").toLowerCase(), key: val("fKey"), sas: val("fSas"), conn: val("fConn"), url: val("fUrl") };
   try {
     await api("/api/signin", spec);
-    if (["key", "sas", "conn"].includes(m)) {
+    if (["key", "sas", "conn", "anon"].includes(m)) {
       await startScan({ account: spec.account, container: val("fCont"), prefix: val("fPrefix") });
       return;
     }
@@ -395,6 +402,11 @@ function recentHTML() {
 function wireRecent() {
   $$(".rcard").forEach(b => (b.onclick = async () => {
     const r = S.st.recent[+b.dataset.i], a = S.st.auth;
+    if (r.method === "anon") { // no secret to ask for: open the public container again
+      try { await api("/api/signin", { method: "anon", url: `https://${r.account}.blob.core.windows.net/${r.container}` }); } catch (e) { toast(e.message, "alert"); return; }
+      startScan({ container: r.container, prefix: r.prefix, saved: true });
+      return;
+    }
     if (["key", "sas", "conn"].includes(r.method) && a.method !== r.method) {
       S.method = r.method; go("signin");
       if ($("#fAccount")) $("#fAccount").value = r.account;
@@ -1183,6 +1195,8 @@ function renderNotes() {
       ? `${fmtInt(m.errors)} ${m.errors === 1 ? "place" : "places"} refused access or couldn't be listed (marked ⚠), so they aren't counted: ${esc(samples.slice(0, 3).join("; "))}${m.errors > 3 ? "…" : ""}. Access can be given per container, and per folder in Data Lake.`
       : `${fmtInt(m.errors)} folders could not be listed completely (marked ⚠). First: ${esc(samples[0] || "")}`]);
   }
+  if (m.accessNote) notes.push(["access", "alert", `None of these containers can be read with this sign-in, so they show empty (marked ⚠): ${esc(m.accessNote)}`]);
+  if (S.conn && S.conn.anonymous) notes.push(["anon", "info", "Opened anonymously, as a public container: read-only, and account settings, costs and Azure Monitor need a sign-in."]);
   if (S.conn && S.conn.keyAuth) notes.push(["keyauth", "info", "Reading with the account key: your sign-in has no Storage Blob Data role on this account, but its role can read the account's keys, so Wastegate uses the key, as the Azure portal and Storage Explorer do. Changes are made with the key too; History records them under your name. The key stays in memory only."]);
   const svc = S.conn && S.conn.svc;
   if (svc && svc.versioning && !m.hiddenMeasured && !h) notes.push(["versions", "info", "Versioning is on: previous versions are billed but not listed here.", LIVE ? `<button class="btn sm" data-measure="1">Measure hidden data</button>` : ""]);
@@ -1627,7 +1641,7 @@ function setMode(m) {
 
 // ============================================================ details panel
 // WR says whether changes are offered: not in a report, and not on OneLake.
-const WR = () => LIVE && !(S.conn && S.conn.fabric);
+const WR = () => LIVE && !(S.conn && (S.conn.fabric || S.conn.anonymous));
 function kindLabel(n) { return n.kind === 0 ? "Storage account" : n.kind === 1 ? "Container" : n.kind === 3 ? "Blob" : "Folder"; }
 function opItem(n) { const r = ref(n); return { cont: r.cont, path: r.path, kind: r.kind, size: n.s, count: n.c }; }
 function actionButtons(n) {

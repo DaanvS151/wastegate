@@ -576,8 +576,13 @@ func (a *app) connectFabric(t *fabricTarget, conn *connection) error {
 var errOneLakeReadOnly = errors.New("OneLake is read-only in Wastegate: change Fabric data from Fabric")
 
 func readOnly(conn *connection) error {
-	if conn != nil && conn.Fabric != nil {
+	switch {
+	case conn != nil && conn.Fabric != nil:
 		return errOneLakeReadOnly
+	case conn != nil && conn.Anonymous:
+		return errAnonReadOnly
 	}
 	return nil
 }
+
+var errAnonReadOnly = errors.New("a public container opened anonymously is read-only: sign in to change it")
