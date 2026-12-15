@@ -1134,8 +1134,8 @@ func (a *app) scanAll(ctx context.Context, conn *connection, s *scanner) (*resul
 	if len(roots) > 0 {
 		s.run(ctx, roots, a.workers)
 	}
-	// Nothing could be read: the containers are still shown, as Storage Explorer
-	// lists them, each marked, with why in a note.
+	// Nothing could be read: the containers are still listed, each marked, with
+	// why in a note.
 	accessNote := ""
 	if n := int64(len(roots)); n > 0 && s.refusedRoots.Load() == n {
 		s.mu.Lock()
