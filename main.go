@@ -1,5 +1,6 @@
-// wastegate shows what takes up space in Azure storage accounts, WizTree-style,
-// and lets you inspect, download, re-tier and delete what it finds.
+// wastegate explores and manages Azure storage accounts, and reads Microsoft
+// Fabric OneLake: what takes up space and what it costs, and in a storage account
+// uploads, edits, downloads, tier changes, deletes, lifecycle rules and undo.
 //
 // It runs as a local app: a server on 127.0.0.1 that opens its UI in a browser
 // window. "wastegate report" writes a self-contained HTML report instead.
