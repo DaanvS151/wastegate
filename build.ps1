@@ -4,7 +4,7 @@
 #   -All                 also macOS (Apple silicon and Intel) and Linux builds
 # Needs Go. The icon and version info need rc.exe (Windows SDK) and cvtres.exe
 # (MSVC build tools); without them the exe is built without an icon.
-param([string]$Version = "0.5.12", [switch]$All)
+param([string]$Version = "0.5.13", [switch]$All)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
