@@ -348,9 +348,11 @@ type scanner struct {
 	hidden                         atomic.Int64 // bytes of versions, snapshots and soft-deleted items listed
 	moved, movedBytes              atomic.Int64 // current blobs modified after the scan started
 	dirEntries                     atomic.Int64 // directory entries (Data Lake accounts list them like blobs)
+	refusedRoots                   atomic.Int64 // containers (roots) that refused access
 
 	mu      sync.Mutex
 	errMsgs []string
+	refusal error // the first refusal, for when nothing could be read
 	dups    map[dupKey]*dupGroup
 }
 
@@ -471,17 +473,38 @@ func (s *scanner) page(t *walkTask, p *blobPage) {
 	}
 }
 
+// fail records a folder that couldn't be listed. A sign-in Azure doesn't accept
+// (401) ends the scan, as does the failure of a scan's only root. A refusal
+// (403) doesn't: access can be given per container, and per folder in Data
+// Lake, so the scan goes on with what can be read, as Storage Explorer shows
+// what can be opened. If every container refuses, scanAll ends it.
 func (s *scanner) fail(t *walkTask, err error) {
 	var re *azcore.ResponseError
-	if (t.root && s.single) || (errors.As(err, &re) && (re.StatusCode == 401 || re.StatusCode == 403)) {
+	resp := errors.As(err, &re)
+	if (t.root && s.single) || (resp && re.StatusCode == 401) {
 		s.fatal(err)
 		return
+	}
+	refused := resp && re.StatusCode == 403
+	msg := shortErr(err)
+	if refused {
+		msg = "no access (" + re.ErrorCode + ")"
+		if re.ErrorCode == "AuthorizationPermissionMismatch" {
+			msg = "no access: needs a Storage Blob Data role here"
+		}
+		if t.root {
+			s.refusedRoots.Add(1)
+		}
 	}
 	t.v.(*node).failed = true
 	s.errs.Add(1)
 	s.mu.Lock()
+	if refused && s.refusal == nil {
+		s.refusal = err
+	}
 	if len(s.errMsgs) < 10 {
-		s.errMsgs = append(s.errMsgs, t.cont+"/"+t.prefix+": "+shortErr(err))
+		where := t.cont + "/" + t.prefix
+		s.errMsgs = append(s.errMsgs, strings.TrimSuffix(where, "/")+": "+msg)
 	}
 	s.mu.Unlock()
 }

@@ -281,7 +281,8 @@ A tenant ID makes any sign-in reach that directory alone. A personal Microsoft a
 - Billed costs need **Cost Management Reader** (or Reader).
 - Applying lifecycle rules needs a role that can write the account's management policy, such as **Storage Account Contributor**.
 - Fabric needs a workspace role that lets you read the items' data.
-- Owner or Contributor alone don't grant data access.
+- **Without a data role**, a sign-in whose role can read the account keys (Owner, Contributor, Storage Account Contributor, Reader and Data Access) reads and changes data with the account key instead, as the Azure portal and Storage Explorer do. Wastegate says so on screen, records changes under your name "with the account key", and keeps the key in memory only. Accounts that turn key access off need a data role. Plain Reader can list containers but read no blobs.
+- **Access given per container** (or per folder, in Data Lake): a scan reads what it can and names the containers and folders that refused access, rather than stopping. It fails only when nothing can be read.
 
 On the command line, choose a method with `--method cli|browser|device|sp|cert|mi|powershell|azd|env|default`, plus `--tenant`, `--client-id`, `--cert`, `--key`, `--sas` and `--conn`. For keys, prefer the environment variables `AZURE_STORAGE_KEY`, `AZURE_STORAGE_SAS_TOKEN`, `AZURE_STORAGE_CONNECTION_STRING` and `AZURE_CLIENT_SECRET`, so secrets stay out of your shell history.
 

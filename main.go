@@ -574,7 +574,7 @@ func explain(err error) error {
 		hint := ""
 		switch {
 		case re.ErrorCode == "AuthorizationPermissionMismatch":
-			hint = "you're signed in but lack the data permission: reading needs 'Storage Blob Data Reader', changing needs 'Storage Blob Data Contributor' (Owner/Contributor alone isn't enough)"
+			hint = "you're signed in but have no data role here: reading needs 'Storage Blob Data Reader', changing needs 'Storage Blob Data Contributor'"
 		case re.ErrorCode == "KeyBasedAuthenticationNotPermitted":
 			hint = "this account has shared-key access turned off: sign in with Microsoft Entra ID instead"
 		case re.ErrorCode == "AuthorizationFailure":

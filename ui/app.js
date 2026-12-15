@@ -1177,7 +1177,13 @@ function renderNotes() {
   else if (!h && notComparable()) notes.push(["nocompare", "info", esc(notComparable())]);
   else if (h && !h.measured) notes.push(["hidden", "alert", `<b>${fmtBytes(h.gap)}</b> is billed but not in listings: most likely ${hiddenCauses().slice(0, 2).join(" or ")}.`, `${LIVE ? `<button class="btn sm" data-measure="1">Measure it</button>` : ""}<button class="btn sm" data-card="hidden">Details</button>`]);
   if (m.partial) notes.push(["partial", "alert", "The scan was stopped early, so these numbers are incomplete."]);
-  if (m.errors) notes.push(["errors", "alert", `${fmtInt(m.errors)} folders could not be listed completely (marked ⚠). First: ${esc((m.errorSamples || [])[0] || "")}`]);
+  if (m.errors) {
+    const samples = m.errorSamples || [], refused = samples.filter(e => / no access/.test(e));
+    notes.push(["errors", "alert", refused.length
+      ? `${fmtInt(m.errors)} ${m.errors === 1 ? "place" : "places"} refused access or couldn't be listed (marked ⚠), so they aren't counted: ${esc(samples.slice(0, 3).join("; "))}${m.errors > 3 ? "…" : ""}. Access can be given per container, and per folder in Data Lake.`
+      : `${fmtInt(m.errors)} folders could not be listed completely (marked ⚠). First: ${esc(samples[0] || "")}`]);
+  }
+  if (S.conn && S.conn.keyAuth) notes.push(["keyauth", "info", "Reading with the account key: your sign-in has no Storage Blob Data role on this account, but its role can read the account's keys, so Wastegate uses the key, as the Azure portal and Storage Explorer do. Changes are made with the key too; History records them under your name. The key stays in memory only."]);
   const svc = S.conn && S.conn.svc;
   if (svc && svc.versioning && !m.hiddenMeasured && !h) notes.push(["versions", "info", "Versioning is on: previous versions are billed but not listed here.", LIVE ? `<button class="btn sm" data-measure="1">Measure hidden data</button>` : ""]);
   if (!LIVE) notes.push(["report", "info", "This is a saved report: browsing only. Open it in Wastegate to download, re-tier or delete."]);
