@@ -192,7 +192,7 @@ It points out patterns worth a look: many failed requests, heavy listing, anonym
 Findings come first, ranked by what they cost each month, and every card says whether its number is measured or an estimate.
 
 - **What changed** since the previous saved scan: blobs added, deleted and modified, and the folders that grew or shrank most. Each change is pointed at once: a folder whose growth is spread over its sub-folders is listed instead of them, and a gone folder is named at its top. Plus 30 days of billed capacity from Azure Monitor.
-  - A renamed folder shows as deleted and added. A tier change isn't a change here: Azure doesn't touch a blob's modified date when its tier changes.
+  - Blobs that only changed tier are counted apart, by move (Hot → Cool and so on): Azure leaves a blob's modified date alone when its tier changes, so they aren't "modified". A renamed folder shows as deleted and added.
 - **Data health**, from the listing alone:
   - folders of small files (stricter for Parquet, ORC and Avro);
   - partitioned datasets with missing days, stale feeds or skew;
@@ -402,9 +402,11 @@ The tests run against a fake Blob service, a fake Data Lake (DFS) listing, a fak
 - **The page itself:** a headless Chrome or Edge drives the real interface against the fake service, and the tests check what reached the fake Azure, not just what the page shows:
   - the Cool-down card's tier change, the general tier dialog's defaults, and undo from History;
   - deleting a folder (with its typed confirmation) and restoring it;
-  - the What changed card after the account changed: its counts, both folder lists, the largest blobs, and a folder opening in the explorer;
+  - the What changed card after the account changed: its counts, tier moves, both folder lists, the largest blobs, and a folder opening in the explorer;
+  - the editor: a text file saved with a snapshot kept first and undone from History, JSON that doesn't parse refused, and a CSV cell edit that changes nothing else in the file;
+  - the lifecycle builder against a stand-in Resource Manager: the rule written exactly as built, the account's name required for rules that delete, and History putting the policy back step by step;
   - the About panel.
-  These are skipped when neither browser is installed (`WASTEGATE_BROWSER` picks one).
+  These are skipped when neither browser is installed (`WASTEGATE_BROWSER` picks one), except where `WASTEGATE_REQUIRE_BROWSER` is set, as on GitHub: there a missing browser fails the tests, so no release goes out with the page untested. Every push to main runs them (`.github/workflows/test.yml`), and every release before it builds.
 
 Write actions were also run against real Azure on throwaway accounts (a flat one with and without versioning, and a Data Lake one), each result checked with direct Azure calls: uploads, tier changes, Archive and rehydration, edits, file, folder and container deletes, lifecycle rules, and the undo of each.
 

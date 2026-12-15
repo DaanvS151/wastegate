@@ -2,13 +2,18 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/chromedp/chromedp"
 )
 
@@ -46,6 +51,9 @@ func startUI(t *testing.T, f *fakeAccount) *ui {
 	t.Helper()
 	path := browserPath()
 	if path == "" {
+		if os.Getenv("WASTEGATE_REQUIRE_BROWSER") != "" { // releases: the page must be tested, not skipped
+			t.Fatal("no Chrome or Edge found, and WASTEGATE_REQUIRE_BROWSER is set")
+		}
 		t.Skip("no Chrome or Edge to drive the page")
 	}
 	ac := openFake(t, f)
@@ -91,6 +99,13 @@ func (u *ui) do(steps ...chromedp.Action[chromedp.Void]) {
 func (u *ui) click(sel string) {
 	u.t.Helper()
 	u.do(chromedp.WaitVisible(chromedp.CSS(sel)), chromedp.Click(chromedp.CSS(sel)))
+}
+
+// press clicks an element directly, for buttons a toast may sit over.
+func (u *ui) press(sel string) {
+	u.t.Helper()
+	u.do(chromedp.WaitVisible(chromedp.CSS(sel)))
+	u.eval(fmt.Sprintf(`document.querySelector(%q).click(); true`, sel))
 }
 
 // clickText clicks the visible button whose text contains text, inside the
@@ -310,7 +325,9 @@ func TestUIWhatChanged(t *testing.T) {
 	}
 	now := time.Now()
 	f.mu.Lock()
-	f.conts["c"] = []*fakeBlob{mk("data/a.bin", 3<<20, now), mk("data/b.bin", 2<<20, old),
+	cooled := mk("data/b.bin", 2<<20, old) // only its tier changes
+	cooled.tier = "Cool"
+	f.conts["c"] = []*fakeBlob{mk("data/a.bin", 3<<20, now), cooled,
 		mk("new/day=1/x.parquet", 4<<20, now), mk("new/day=2/y.parquet", 4<<20, now)}
 	f.mu.Unlock()
 	time.Sleep(1100 * time.Millisecond) // a second scan starts at a later second
@@ -323,6 +340,7 @@ func TestUIWhatChanged(t *testing.T) {
 	u.do(chromedp.WaitVisible(chromedp.CSS("#card-changes .cfacts")))
 	card := u.text("#card-changes")
 	for _, want := range []string{"+9.50 MiB and +1 blobs", "Added\n2\n8.00 MiB", "Deleted\n1\n512 KiB", "Modified\n1\n+2.00 MiB net",
+		"Changed tier\n1\n2.00 MiB", "Hot → Cool 2.00 MiB (1 blob)",
 		"new/day=1", "new/day=2", "+4.00 MiB", "data", "+2.00 MiB", "logs", "−512 KiB"} {
 		if !strings.Contains(card, want) {
 			t.Errorf("the card lacks %q:\n%s", want, card)
@@ -347,5 +365,269 @@ func TestUIWhatChanged(t *testing.T) {
 	u.do(chromedp.WaitVisible(chromedp.CSS(`#tabs [data-tab="explorer"].on`)))
 	if sel := u.text("#tree .row.sel .tx"); sel != "data" {
 		t.Errorf("selected in the explorer: %q", sel)
+	}
+}
+
+// topDialog is the dialog in front: dialogs open on top of each other.
+// (Toasts live in the same layer, so it's the last backdrop, not the last child.)
+const topDialog = "#layer > :nth-last-child(1 of .backdrop) .dialog"
+
+// openPreview finds a file through search and opens its preview, as a
+// double-click in the Files list does.
+func (u *ui) openPreview(name string) {
+	u.t.Helper()
+	u.eval(fmt.Sprintf(`(() => { const q = document.querySelector("#gq"); q.value = %q; q.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`, name))
+	row := fmt.Sprintf(`//div[@id="frows"]//div[contains(@class,"row")][.//*[contains(text(), %q)]]`, name)
+	u.do(chromedp.WaitVisible(chromedp.Search(row)))
+	// The first click redraws the list, so the second goes to the row as redrawn.
+	u.eval(fmt.Sprintf(`(() => { const find = () => [...document.querySelectorAll("#frows .row")].find(e => e.textContent.includes(%q)); find().click(); find().click(); return true; })()`, name))
+	u.do(chromedp.WaitVisible(chromedp.CSS("#pvEdit")))
+}
+
+// The editor: a text file saved with a snapshot kept first and undone from
+// History; invalid JSON can't be saved; a CSV cell edit changes that value and
+// nothing else in the file.
+func TestUIEditor(t *testing.T) {
+	now := time.Now().AddDate(0, 0, -3)
+	mk := func(n, ctype, text string) *fakeBlob {
+		return &fakeBlob{name: n, size: int64(len(text)), data: []byte(text), tier: "Hot", btype: "BlockBlob", ctype: ctype, mod: now, created: now}
+	}
+	f := newFake(map[string][]*fakeBlob{"c": {
+		mk("notes/readme.txt", "text/plain", "line one\nline two\n"),
+		mk("cfg/app.json", "application/json", "{\"a\": 1}\n"),
+		mk("data/table.csv", "text/csv", "id,name\n1,alpha\n2,beta\n"),
+	}})
+	u := startUI(t, f)
+	// No versioning or soft delete: the dialog offers to keep a snapshot first.
+	for i := 0; i < 200; i++ {
+		u.ac.a.mu.RLock()
+		ready := u.ac.a.conn.Svc != nil
+		u.ac.a.mu.RUnlock()
+		if ready {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	u.ac.a.mu.Lock()
+	u.ac.a.conn.Svc = &blobServiceInfo{Source: "arm"}
+	u.ac.a.mu.Unlock()
+	u.do(chromedp.Navigate(u.ac.base+"/?t="+u.ac.a.token), chromedp.WaitVisible(chromedp.CSS("#tabs")))
+	text := func(name string) string { return string(blobsNamed(f, "c", true)[name].data) }
+
+	// A text file.
+	u.openPreview("readme.txt")
+	u.click("#pvEdit")
+	u.do(chromedp.WaitVisible(chromedp.CSS("#edText")))
+	u.eval(`(() => { const t = document.querySelector("#edText"); t.value = "line one\nline TWO\n"; t.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`)
+	u.click("#edSave:not([disabled])")
+	u.do(chromedp.WaitVisible(chromedp.CSS(topDialog + " #dSnap")))
+	if body := u.text(topDialog); !strings.Contains(body, "line TWO") || !strings.Contains(body, "Keep a snapshot") {
+		t.Errorf("review: %q", body)
+	}
+	if u.eval(`document.querySelector("#dSnap").checked`) != true {
+		t.Error("keeping a snapshot isn't the default")
+	}
+	n := u.jobCount()
+	u.click(topDialog + " footer .primary")
+	u.lastJob("edit", n)
+	if got := text("notes/readme.txt"); got != "line one\nline TWO\n" || blobsNamed(f, "c", true)["notes/readme.txt"].snapshots != 1 {
+		t.Fatalf("saved: %q, snapshots %d", got, blobsNamed(f, "c", true)["notes/readme.txt"].snapshots)
+	}
+	u.click(topDialog + " [data-x]") // close the preview
+	u.click(`[data-tab="activity"]`)
+	u.click(`#hist [data-undo]`)
+	n = u.jobCount()
+	u.clickText("dialog", "Undo")
+	u.lastJob("undo", n)
+	if got := text("notes/readme.txt"); got != "line one\nline two\n" {
+		t.Errorf("after undo: %q", got)
+	}
+
+	// JSON that doesn't parse can't be saved.
+	u.click(`[data-tab="files"]`)
+	u.openPreview("app.json")
+	u.click("#pvEdit")
+	u.do(chromedp.WaitVisible(chromedp.CSS("#edText")))
+	u.eval(`(() => { const t = document.querySelector("#edText"); t.value = "{\"a\": 1,}\n"; t.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`)
+	if msg := u.text("#edErr"); !strings.Contains(msg, "Not valid JSON") || u.eval(`document.querySelector("#edSave").disabled`) != true {
+		t.Errorf("invalid JSON: %q", msg)
+	}
+	u.eval(`document.querySelector("#edText").value = "{\"a\": 1}\n"; document.querySelector("#edText").dispatchEvent(new Event("input", { bubbles: true })); true`)
+	u.click("#edCancel")
+	u.click(topDialog + " [data-x]")
+
+	// A CSV cell: only that value changes.
+	u.openPreview("table.csv")
+	u.click("#pvEdit")
+	u.do(chromedp.WaitVisible(chromedp.CSS(`.ec[data-r="2"][data-c="1"]`)))
+	// A double-click on the cell; each click redraws the grid, so find it again.
+	u.eval(`(() => { for (let i = 0; i < 2; i++) document.querySelector('.ec[data-r="2"][data-c="1"]').dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); return true; })()`)
+	u.do(chromedp.WaitVisible(chromedp.CSS("#edInput")))
+	u.eval(`(() => { const i = document.querySelector("#edInput"); i.value = "gamma"; i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); return true; })()`)
+	if c := u.text("#edCount"); c != "1 cell changed" {
+		t.Errorf("count: %q", c)
+	}
+	u.click("#edSave:not([disabled])")
+	u.do(chromedp.WaitVisible(chromedp.CSS(topDialog + " #dSnap")))
+	n = u.jobCount()
+	u.click(topDialog + " footer .primary")
+	u.lastJob("edit", n)
+	if got := text("data/table.csv"); got != "id,name\n1,alpha\n2,gamma\n" {
+		t.Errorf("csv after save: %q", got)
+	}
+}
+
+// fakePolicyARM stands in for Resource Manager's management-policy endpoint.
+type fakePolicyARM struct {
+	mu      sync.Mutex
+	policy  json.RawMessage // nil: the account has none
+	puts    []json.RawMessage
+	deletes int
+}
+
+func (p *fakePolicyARM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if !strings.HasSuffix(r.URL.Path, "/managementPolicies/default") {
+		w.WriteHeader(404)
+		w.Write([]byte(`{"error":{"code":"NotFound","message":"not in this fake"}}`))
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		if p.policy == nil {
+			w.WriteHeader(404)
+			w.Write([]byte(`{"error":{"code":"ManagementPolicyNotFound","message":"none"}}`))
+			return
+		}
+		fmt.Fprintf(w, `{"properties":{"policy":%s}}`, p.policy)
+	case http.MethodPut:
+		var body struct {
+			Properties struct {
+				Policy json.RawMessage `json:"policy"`
+			} `json:"properties"`
+		}
+		b, _ := io.ReadAll(r.Body)
+		json.Unmarshal(b, &body)
+		p.policy = body.Properties.Policy
+		p.puts = append(p.puts, p.policy)
+		fmt.Fprintf(w, `{"properties":{"policy":%s}}`, p.policy)
+	case http.MethodDelete:
+		p.policy = nil
+		p.deletes++
+	}
+}
+
+func (p *fakePolicyARM) rules() []map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var pol struct {
+		Rules []map[string]any `json:"rules"`
+	}
+	json.Unmarshal(p.policy, &pol)
+	return pol.Rules
+}
+
+// The lifecycle builder writes exactly the rule built; a rule that deletes
+// current blobs needs the account's name typed; History puts the policy back
+// step by step, down to none.
+func TestUILifecycleBuilder(t *testing.T) {
+	old := time.Now().AddDate(0, 0, -200)
+	f := newFake(map[string][]*fakeBlob{
+		"logs":    {blob("app/x.log", 4<<20, old), blob("app/y.log", 1<<20, time.Now())},
+		"backups": {blob("db/2024.bak", 8<<20, old)},
+	})
+	arm := &fakePolicyARM{}
+	armSrv := httptest.NewTLSServer(arm)
+	t.Cleanup(armSrv.Close)
+	defer func(b string, tr policy.Transporter) { armBase, armTransport = b, tr }(armBase, armTransport)
+	armBase, armTransport = armSrv.URL, armSrv.Client()
+	u := startUI(t, f)
+	// As if signed in with Entra ID to an account Resource Manager knows.
+	a := u.ac.a
+	a.mu.Lock()
+	a.cred, a.arm = &fakeCred{}, newARM(&fakeCred{})
+	a.conn.Info = &accountInfo{ID: "/subscriptions/s/resourceGroups/g/providers/Microsoft.Storage/storageAccounts/acct", Name: "acct"}
+	a.conn.Svc = &blobServiceInfo{Source: "arm"}
+	a.mu.Unlock()
+	u.do(chromedp.Navigate(u.ac.base+"/?t="+a.token), chromedp.WaitVisible(chromedp.CSS("#tabs")))
+	u.click(`[data-tab="insights"]`)
+	u.do(chromedp.WaitVisible(chromedp.Search(`//*[@id="card-lifecycle"]//p[contains(., "No lifecycle rules")]`)))
+
+	build := func(name, prefix, action string, days int) {
+		u.click(`#card-lifecycle [data-lc=""]`)
+		u.do(chromedp.WaitVisible(chromedp.CSS(`[data-name="0"]`)))
+		u.eval(fmt.Sprintf(`(() => {
+			const set = (sel, v) => { const e = document.querySelector(sel); e.value = v; e.dispatchEvent(new Event("input", { bubbles: true })); };
+			set('[data-name="0"]', %q); set('[data-pre="0"]', %q);
+			const on = document.querySelector('[data-on="0:%s"]'); on.checked = true; on.dispatchEvent(new Event("change", { bubbles: true }));
+			set('[data-d="0:%s"]', "%d"); return true; })()`, name, prefix, action, action, days))
+		u.eval(`document.querySelector("#lcApply").click(); true`) // the last apply's toast can sit over the button
+	}
+
+	// A rule that only cools data: applied as built.
+	build("coolLogs", "logs/", "cool", 90)
+	u.do(chromedp.WaitVisible(chromedp.Search(`//*[contains(@class,"dialog")]//button[contains(., "Apply rules")]`)))
+	if u.eval(`!!document.querySelector("#dConfirm")`) == true {
+		t.Error("a rule that deletes nothing asked for the name")
+	}
+	u.clickText("dialog", "Apply rules")
+	for i := 0; i < 200 && len(arm.rules()) == 0; i++ {
+		time.Sleep(25 * time.Millisecond)
+	}
+	rules := arm.rules()
+	if len(rules) != 1 {
+		t.Fatalf("policy: %v", rules)
+	}
+	got, _ := json.Marshal(rules[0])
+	for _, want := range []string{`"name":"coolLogs"`, `"prefixMatch":["logs/"]`, `"blobTypes":["blockBlob"]`, `"tierToCool":{"daysAfterModificationGreaterThan":90}`} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("rule lacks %s: %s", want, got)
+		}
+	}
+	u.eval(`document.querySelector("` + topDialog + ` [data-x]").click(); true`)
+
+	// A rule that deletes current blobs: the account's name must be typed.
+	build("expireBackups", "backups/", "delete", 365)
+	u.do(chromedp.WaitVisible(chromedp.CSS(topDialog + " #dConfirm")))
+	u.do(chromedp.SendKeys(chromedp.CSS(topDialog+" #dConfirm"), "wrong"))
+	u.clickText("dialog", "Apply rules")
+	time.Sleep(300 * time.Millisecond)
+	if n := len(arm.rules()); n != 1 {
+		t.Fatalf("applied with the wrong name: %d rules", n)
+	}
+	u.eval(`document.querySelector("#lcApply").click(); true`)
+	u.do(chromedp.WaitVisible(chromedp.CSS(topDialog + " #dConfirm")))
+	u.do(chromedp.SendKeys(chromedp.CSS(topDialog+" #dConfirm"), "acct"))
+	u.clickText("dialog", "Apply rules")
+	for i := 0; i < 200 && len(arm.rules()) < 2; i++ {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if rules = arm.rules(); len(rules) != 2 || rules[0]["name"] != "coolLogs" || rules[1]["name"] != "expireBackups" {
+		t.Fatalf("both rules, the first kept: %v", rules)
+	}
+	u.eval(`document.querySelector("` + topDialog + ` [data-x]").click(); true`)
+
+	// Undo, newest first: the policy goes back to one rule, then to none.
+	u.click(`[data-tab="activity"]`)
+	for i, want := range []int{1, 0} {
+		u.press(`#hist .hrow:not(.undone) [data-undo]`)
+		n := u.jobCount()
+		u.clickText("dialog", "Undo")
+		u.lastJob("undo", n)
+		if got := len(arm.rules()); got != want {
+			t.Errorf("after undo: %d rules, want %d", got, want)
+		}
+		// The list marks the action undone a moment after its undo ends.
+		for j := 0; j < 200; j++ {
+			if n, _ := u.eval(`document.querySelectorAll("#hist .hrow.undone").length`).(float64); int(n) >= i+1 {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	if arm.deletes != 1 {
+		t.Errorf("the account had no policy before: undo should remove it, %d deletes", arm.deletes)
 	}
 }

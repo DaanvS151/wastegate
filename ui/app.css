@@ -189,7 +189,7 @@ a.dlink { color: inherit; text-decoration: underline; text-decoration-color: var
 a.dlink:hover { text-decoration-color: var(--focus); }
 .growth { display: grid; gap: 6px; }
 .spark { width: 100%; height: 56px; display: block; }
-.facts.cfacts { grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: 640px; }
+.facts.cfacts { grid-template-columns: repeat(4, minmax(0, 1fr)); max-width: 840px; }
 .lchart { width: 100%; height: auto; display: block; }
 table.recon td .share { min-width: 170px; padding-left: 16px; }
 table.recon th:nth-child(3) { padding-left: 16px; }
