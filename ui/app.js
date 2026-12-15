@@ -535,6 +535,7 @@ function renderPicker() {
     <div class="src-switch" id="pickSrc" role="group" aria-label="What to list"></div>
     <div class="picker-head" id="pickHead"></div>
     <div id="pickDirs"></div>
+    <div id="estate" hidden></div>
     <div class="picker-tools">
       <div class="search">${ic("search")}<input class="input" id="accQ" placeholder="${S.pickSrc === "fabric" ? "Search workspaces and items" : "Search by name, resource group, subscription, region or tag"}" value="${esc(S.accQuery)}"></div>
       <span class="stor-only"><select class="input" id="accSub" style="width:auto"></select></span>
@@ -566,12 +567,107 @@ function renderPicker() {
 // in Azure blue, and layered bands in Fabric teal. (Microsoft's own icons are
 // licensed for diagrams, training and documentation, not for use in apps.)
 const SRC_ICONS = {
+  estate: `<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="5" y="17" width="5.5" height="10" rx="1.5" fill="#7b8794"/><rect x="13.25" y="11" width="5.5" height="16" rx="1.5" fill="#4f6b8a"/><rect x="21.5" y="5" width="5.5" height="22" rx="1.5" fill="#0f6cbd"/></svg>`,
   storage: `<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 8v16c0 2.2 4.9 4 11 4s11-1.8 11-4V8" fill="#0f6cbd"/><path d="M5 13.5c0 2.2 4.9 4 11 4s11-1.8 11-4M5 19c0 2.2 4.9 4 11 4s11-1.8 11-4" fill="none" stroke="#8cc8f6" stroke-width="1.5"/><ellipse cx="16" cy="8" rx="11" ry="4" fill="#59aef0"/></svg>`,
   fabric: `<svg viewBox="0 0 32 32" aria-hidden="true"><g transform="skewX(-12) translate(4 0)"><rect x="6" y="4" width="20" height="7" rx="2" fill="#0b6a5b"/><rect x="6" y="12.5" width="14" height="7" rx="2" fill="#13a387"/><rect x="6" y="21" width="7" height="7" rx="2" fill="#4fd8b8"/></g></svg>`,
 };
+// ============================================================ overview (the estate)
+// Every account at a glance, without a scan: Azure Monitor's size by tier and
+// 30-day history, each account's protection settings and lifecycle rules, and
+// list prices, through /api/estate/account (cached like Azure Monitor).
+const EST_SHOW = 15;
+const blobKind = a => a.kind !== "FileStorage";
+function loadEstate(fresh) {
+  if (!S.accounts) return; // the account list comes first: renderAccList calls back here
+  const e = S.est || (S.est = { data: new Map(), queue: [], busy: 0, fresh: false, filter: "", all: false });
+  if (fresh) { e.data.clear(); e.queue = []; e.fresh = true; }
+  for (const a of S.accounts) if (blobKind(a) && !e.data.has(a.id) && !e.queue.includes(a.id)) e.queue.push(a.id);
+  pumpEstate();
+}
+function pumpEstate() {
+  const e = S.est;
+  while (e.busy < 6 && e.queue.length) {
+    const id = e.queue.shift();
+    e.busy++;
+    api(`/api/estate/account?id=${encodeURIComponent(id)}${e.fresh ? "&fresh=1" : ""}`)
+      .then(r => e.data.set(id, r), err => e.data.set(id, { id, failed: err.message }))
+      .finally(() => { e.busy--; if (!e.queue.length && !e.busy) e.fresh = false; drawEstateSoon(); pumpEstate(); });
+  }
+}
+const drawEstateSoon = debounce(() => { if (S.pickSrc === "estate") renderEstate(); }, 200);
+// estateFindings are the few things worth a look, each with the accounts it holds.
+function estateFindings(rows) {
+  const big = r => r.m.bytes >= 2 ** 30;
+  const out = [
+    { key: "norules", rows: rows.filter(r => r.m.rules && r.m.rules.count === 0 && big(r)),
+      say: (n, one) => `${n} with no lifecycle rule`, why: "Nothing moves to a cooler tier or gets deleted automatically." },
+    { key: "versions", rows: rows.filter(r => r.m.svc && r.m.svc.versioning && r.m.rules && !r.m.rules.versionCleanup),
+      say: (n, one) => `${n} ${one ? "keeps" : "keep"} every old version`, why: "Versioning is on and no rule deletes previous versions, so they pile up, billed." },
+    { key: "growing", rows: rows.filter(r => r.grow >= 10 * 2 ** 30 && r.m.growth.from > 0 && r.grow / r.m.growth.from >= 0.1),
+      say: (n, one) => `${n} grew more than 10% in a month`, why: "Worth checking what's being added, and whether it needs to stay Hot." },
+    { key: "empty", rows: rows.filter(r => r.m.bytes === 0 && !r.m.errors?.capacity),
+      say: (n, one) => `${n} ${one ? "holds" : "hold"} no data`, why: "Empty accounts: candidates to remove." },
+  ];
+  return out.filter(f => f.rows.length);
+}
+function renderEstate() {
+  const box = $("#estate");
+  if (!box) return;
+  if (!S.accounts) { box.innerHTML = `<div class="empty"><span class="spinner"></span>Listing your storage accounts…</div>`; return; }
+  const e = S.est || { data: new Map(), queue: [], busy: 0 };
+  const accts = S.accounts.filter(blobKind), byId = new Map(accts.map(a => [a.id, a]));
+  const rows = [], failed = [];
+  for (const a of accts) {
+    const m = e.data.get(a.id);
+    if (!m) continue;
+    if (m.failed || (m.errors && m.errors.capacity)) { failed.push(a); continue; }
+    const grow = m.growth ? m.growth.to - m.growth.from : 0;
+    rows.push({ a, m, grow, cost: m.cost ? m.cost.monthly : -1 });
+  }
+  const done = rows.length + failed.length, total = accts.length, cur = (rows.find(r => r.m.cost) || {}).m?.cost?.currency || "USD";
+  const sum = f => rows.reduce((s, r) => s + f(r), 0);
+  const bytes = sum(r => r.m.bytes), cost = sum(r => Math.max(0, r.cost)), hot = sum(r => r.m.tiers[1] || 0);
+  const withGrowth = rows.filter(r => r.m.growth), grow = withGrowth.reduce((s, r) => s + r.grow, 0), from = withGrowth.reduce((s, r) => s + r.m.growth.from, 0);
+  const dirs = new Set(accts.map(a => a.tenant).filter(Boolean)).size;
+  const tile = (label, val, note) => `<div class="fact"><small>${label}</small><b>${val}</b><small>${note}</small></div>`;
+  const findings = estateFindings(rows), f = findings.find(x => x.key === e.filter);
+  const list = (f ? f.rows : rows).slice().sort((x, y) => (y.cost - x.cost) || (y.m.bytes - x.m.bytes));
+  const shown = e.all ? list : list.slice(0, EST_SHOW);
+  const where = a => [a.subscriptionName || a.subscription, dirs > 1 ? dirName(a.tenant) : ""].filter(Boolean).join(" · ");
+  box.innerHTML = `<div class="est">
+    <div class="facts est-tiles">
+      ${tile("Stored", fmtBytes(bytes), `in ${fmtInt(rows.length)} account${rows.length === 1 ? "" : "s"}${dirs > 1 ? ` · ${fmtInt(dirs)} directories` : ""}`)}
+      ${tile("List price", cost ? `${money(cost, cur)} <span class="est-unit">/ month</span>` : "—", "storage only, at list prices")}
+      ${tile("Last 30 days", withGrowth.length ? fmtDelta(grow) : "—", withGrowth.length && from > 0 ? `${grow >= 0 ? "+" : "−"}${fmtPct(Math.abs(grow) / from * 100)}` : "not known yet")}
+      ${tile("In Hot", bytes ? fmtPct(hot / bytes * 100) : "—", "of what's stored")}
+    </div>
+    <p class="faint est-note">${done < total ? `<span class="spinner"></span> Measured ${fmtInt(done)} of ${fmtInt(total)} accounts · ` : ""}From Azure Monitor (updated about daily) and each account's settings, no scans. Blob storage only, hidden data included.${failed.length ? ` ${fmtInt(failed.length)} account${failed.length === 1 ? "" : "s"} couldn't be measured.` : ""} <button class="btn ghost sm" id="estRefresh">${ic("refresh")}Refresh</button></p>
+    ${findings.length ? `<div class="est-look"><h3>Where to look first</h3>${findings.map(x => {
+      const b = x.rows.reduce((s, r) => s + r.m.bytes, 0), c = x.rows.reduce((s, r) => s + Math.max(0, r.cost), 0), n = x.rows.length;
+      return `<button type="button" class="est-find${e.filter === x.key ? " on" : ""}" data-find="${x.key}"><span><b>${x.say(`${fmtInt(n)} account${n === 1 ? "" : "s"}`, n === 1)}</b><small>${x.why}</small></span><span class="est-fig">${x.key === "growing" ? fmtDelta(x.rows.reduce((s, r) => s + r.grow, 0)) : x.key === "empty" ? "" : `${fmtBytes(b)}${c ? `<small>${money(c, cur)} / month</small>` : ""}`}</span></button>`;
+    }).join("")}</div>` : ""}
+    <div class="est-table">
+      <div class="est-thead"><h3>${f ? esc(f.say(`${fmtInt(f.rows.length)} account${f.rows.length === 1 ? "" : "s"}`, f.rows.length === 1)) : "Accounts by monthly price"}</h3>${f ? `<button class="btn ghost sm" id="estClear">${ic("x")}Show all accounts</button>` : ""}</div>
+      ${shown.length ? `<table class="mini est-rows"><thead><tr><th>Account</th><th class="num">Stored</th><th class="num">List price / month</th><th class="num">Last 30 days</th><th class="num">In Hot</th></tr></thead><tbody>
+        ${shown.map(r => `<tr data-open="${esc(r.a.id)}" title="Open ${esc(r.a.name)}"><td><b>${esc(r.a.name)}</b><small>${esc(where(r.a))}</small></td>
+          <td class="num">${fmtBytes(r.m.bytes)}</td><td class="num">${r.cost >= 0 ? money(r.cost, r.m.cost.currency) : "—"}</td>
+          <td class="num${r.m.growth && !r.grow ? " faint" : ""}">${r.m.growth ? fmtDelta(r.grow) || "0 B" : "—"}</td><td class="num">${r.m.bytes ? fmtPct((r.m.tiers[1] || 0) / r.m.bytes * 100) : "—"}</td></tr>`).join("")}
+      </tbody></table>${list.length > shown.length ? `<button class="btn sm" id="estAll">Show all ${fmtInt(list.length)}</button>` : ""}` : `<p class="faint">${done ? "Nothing to show." : "Measuring…"}</p>`}
+    </div></div>`;
+  $$("[data-find]", box).forEach(b => (b.onclick = () => { S.est.filter = S.est.filter === b.dataset.find ? "" : b.dataset.find; S.est.all = false; renderEstate(); }));
+  if ($("#estClear")) $("#estClear").onclick = () => { S.est.filter = ""; renderEstate(); };
+  if ($("#estAll")) $("#estAll").onclick = () => { S.est.all = true; renderEstate(); };
+  $("#estRefresh").onclick = () => loadEstate(true);
+  $$("[data-open]", box).forEach(tr => (tr.onclick = () => { const a = byId.get(tr.dataset.open); if (a) startScan({ account: a.name, id: a.id, saved: true }); }));
+}
+
 // applySrc shows what belongs to the source picked: its toolbar and search hint.
 function applySrc() {
   $$(".stor-only").forEach(x => (x.style.display = S.pickSrc === "fabric" ? "none" : ""));
+  // The overview replaces the list, its tools and the recent connections.
+  const est = S.pickSrc === "estate";
+  for (const sel of [".picker-tools", "#accGlance", "#accList", ".recent"]) { const el = $(sel); if (el) el.hidden = est; }
+  if ($("#estate")) { $("#estate").hidden = !est; if (est) { renderEstate(); loadEstate(); } }
   if ($("#accQ")) $("#accQ").placeholder = S.pickSrc === "fabric" ? "Search workspaces and items" : "Search by name, resource group, subscription, region, directory or tag";
   renderSrcSwitch();
 }
@@ -579,15 +675,16 @@ function applySrc() {
 function renderSrcSwitch() {
   const box = $("#pickSrc");
   if (!box) return;
-  const cur = S.pickSrc === "fabric" ? "fabric" : "storage", list = S.accounts, ws = S.fab && S.fab.ws;
+  const cur = ["fabric", "estate"].includes(S.pickSrc) ? S.pickSrc : "storage", list = S.accounts, ws = S.fab && S.fab.ws;
   const sub = {
+    estate: "Every account at a glance",
     storage: list ? `${fmtInt(list.length)} account${list.length === 1 ? "" : "s"}` : "Azure Storage and Data Lake",
     fabric: ws ? `${fmtInt(ws.length)} workspace${ws.length === 1 ? "" : "s"} · OneLake, read-only` : "OneLake, read-only",
   };
-  box.innerHTML = [["storage", "Storage accounts"], ["fabric", "Microsoft Fabric"]].map(([s, name]) =>
+  box.innerHTML = [["estate", "Overview"], ["storage", "Storage accounts"], ["fabric", "Microsoft Fabric"]].map(([s, name]) =>
     `<button type="button" class="src${s === cur ? " on" : ""}" data-s="${s}" aria-pressed="${s === cur}"><span class="src-ic">${SRC_ICONS[s]}</span><span><b>${name}</b><small>${esc(sub[s])}</small></span></button>`).join("");
   $$("button", box).forEach(b => (b.onclick = () => {
-    if ((S.pickSrc === "fabric" ? "fabric" : "storage") === b.dataset.s) return;
+    if ((["fabric", "estate"].includes(S.pickSrc) ? S.pickSrc : "storage") === b.dataset.s) return;
     S.pickSrc = b.dataset.s;
     applySrc(); renderPickerHead(); renderAccList();
   }));
@@ -679,6 +776,7 @@ function accFiltered() {
 }
 const redund = sku => (sku || "").replace(/^Standard_|^Premium_/, m => (m.startsWith("Premium") ? "Premium " : "")).replace("RAGRS", "RA-GRS").replace("RAGZRS", "RA-GZRS");
 function renderAccList() {
+  if (S.pickSrc === "estate") { renderEstate(); loadEstate(); } // the overview waits for the account list too
   const box = $("#accList");
   if (!box) return;
   if (S.pickSrc === "fabric") { renderFabList(box); renderPickerHead(); paintGlance(); return; }

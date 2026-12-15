@@ -144,6 +144,7 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("GET /api/accounts", a.apiAccounts)
 	mux.HandleFunc("POST /api/directories/signin", a.apiDirectorySignin)
 	mux.HandleFunc("GET /api/capacity", a.apiCapacity)
+	mux.HandleFunc("GET /api/estate/account", a.apiEstateAccount)
 	mux.HandleFunc("GET /api/costs", a.apiCosts)
 	mux.HandleFunc("GET /api/since", a.apiSince)
 	mux.HandleFunc("GET /api/diagnostics", a.apiDiagnostics)
