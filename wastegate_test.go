@@ -2217,7 +2217,7 @@ func TestAppGuard(t *testing.T) {
 	}
 	var page []byte
 	ac.call("GET", "/", nil, &page)
-	if !bytes.Contains(page, []byte(`const BOOT = {"live":true`)) || bytes.Contains(page, []byte("/*__JS__*/")) {
+	if !bytes.Contains(page, []byte(`const BOOT = {`)) || !bytes.Contains(page, []byte(`"live":true`)) || bytes.Contains(page, []byte("/*__JS__*/")) {
 		t.Errorf("app page not rendered")
 	}
 }

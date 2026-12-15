@@ -126,6 +126,7 @@ func (a *app) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", a.page)
 	mux.HandleFunc("GET /api/state", a.apiState)
+	mux.HandleFunc("GET /api/about", a.apiAbout)
 	mux.HandleFunc("GET /api/events", a.hub.serve)
 	mux.HandleFunc("POST /api/signin", a.apiSignin)
 	mux.HandleFunc("POST /api/signout", a.apiSignout)
@@ -230,7 +231,9 @@ func readBody(r *http.Request, into any) error {
 func (a *app) page(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	uiPage(func(b *bufio.Writer) { writeJSON(b, map[string]any{"live": true, "version": version}) })(w)
+	uiPage(func(b *bufio.Writer) {
+		writeJSON(b, map[string]any{"live": true, "version": version, "about": aboutBasics()})
+	})(w)
 }
 
 // ---------- events ----------

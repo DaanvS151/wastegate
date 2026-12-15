@@ -353,6 +353,7 @@ Folders keep their largest 1,000 blobs by name (`--top-files`), and smaller ones
 | `lifecycle.go`, `compress.go`, `drift.go` | lifecycle rules, compression savings, schema drift |
 | `fabric.go` | Microsoft Fabric and OneLake |
 | `report.go`, `ui/` | the HTML report and the interface |
+| `about.go`, `LICENSE`, `THIRD_PARTY_NOTICES.txt` | the About panel, the licence and the licences of what Wastegate is built with |
 | `build.ps1`, `winres/` | the build, icon, version info and manifest |
 | `install.ps1` | the one-line installer: install, update and uninstall |
 
@@ -382,3 +383,13 @@ go test -run XXX -bench Parse -benchmem .              # parser benchmark
 ```
 
 Test fixtures are in `testdata/`.
+
+## Licence
+
+Wastegate is open source under the [MIT licence](LICENSE): use, copy, change and share it freely, commercially too, as long as the licence notice stays with it. It comes with no warranty.
+
+It is built with Go and a few libraries, each under its own licence (MIT, BSD or Apache 2.0). Their full texts are in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt), and in the app under **About Wastegate** in the top-right menu. `TestThirdPartyNotices` keeps that file complete; after changing dependencies, rewrite it with:
+
+```
+$env:WASTEGATE_UPDATE_NOTICES = 1; go test -run TestThirdPartyNotices .
+```
