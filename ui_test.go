@@ -287,3 +287,65 @@ func TestUIAbout(t *testing.T) {
 		}
 	}
 }
+
+// What changed, as the card shows it: a scan, the account changed, a second
+// scan, and every figure and list on the card checked, down to a folder link.
+func TestUIWhatChanged(t *testing.T) {
+	t.Setenv("WASTEGATE_SCANS_DIR", t.TempDir())
+	old := time.Now().AddDate(0, -1, 0)
+	mk := func(n string, size int64, mod time.Time) *fakeBlob {
+		return &fakeBlob{name: n, size: size, tier: "Hot", btype: "BlockBlob", mod: mod, created: mod}
+	}
+	f := newFake(map[string][]*fakeBlob{"c": {mk("data/a.bin", 1<<20, old), mk("data/b.bin", 2<<20, old), mk("logs/old.log", 512<<10, old)}})
+	u := startUI(t, f)
+	for i := 0; i < 400; i++ { // the first scan is saved in the background
+		var tr struct {
+			Meta map[string]any `json:"meta"`
+		}
+		u.ac.call("GET", "/api/tree", nil, &tr)
+		if s, _ := tr.Meta["saved"].(string); s != "" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	now := time.Now()
+	f.mu.Lock()
+	f.conts["c"] = []*fakeBlob{mk("data/a.bin", 3<<20, now), mk("data/b.bin", 2<<20, old),
+		mk("new/day=1/x.parquet", 4<<20, now), mk("new/day=2/y.parquet", 4<<20, now)}
+	f.mu.Unlock()
+	time.Sleep(1100 * time.Millisecond) // a second scan starts at a later second
+	if code := u.ac.call("POST", "/api/connect", connectReq{}, nil); code != 200 {
+		t.Fatalf("rescan: %d", code)
+	}
+	u.ac.waitScan()
+	u.do(chromedp.Navigate(u.ac.base+"/?t="+u.ac.a.token), chromedp.WaitVisible(chromedp.CSS("#tabs")))
+	u.click(`[data-tab="insights"]`)
+	u.do(chromedp.WaitVisible(chromedp.CSS("#card-changes .cfacts")))
+	card := u.text("#card-changes")
+	for _, want := range []string{"+9.50 MiB and +1 blobs", "Added\n2\n8.00 MiB", "Deleted\n1\n512 KiB", "Modified\n1\n+2.00 MiB net",
+		"new/day=1", "new/day=2", "+4.00 MiB", "data", "+2.00 MiB", "logs", "−512 KiB"} {
+		if !strings.Contains(card, want) {
+			t.Errorf("the card lacks %q:\n%s", want, card)
+		}
+	}
+	grew := u.eval(`[...document.querySelectorAll('#card-changes [data-cf^="g"] .tx')].map(e => e.textContent).sort().join(" | ")`)
+	if grew != "c/data | c/new/day=1 | c/new/day=2" {
+		t.Errorf("grew most: %v", grew)
+	}
+	if shrank := u.eval(`[...document.querySelectorAll('#card-changes [data-cf^="s"] .tx')].map(e => e.textContent).join(" | ")`); shrank != "c/logs" {
+		t.Errorf("shrank most: %v", shrank)
+	}
+	u.click(`#card-changes details.sec > summary`)
+	blobs := u.text("#card-changes details.sec")
+	for _, want := range []string{"c/new/day=1/x.parquet", "c/logs/old.log", "c/data/a.bin", "1.00 MiB → 3.00 MiB"} {
+		if !strings.Contains(blobs, want) {
+			t.Errorf("largest blobs lack %q:\n%s", want, blobs)
+		}
+	}
+	// A folder in the list opens it in the explorer.
+	u.eval(`[...document.querySelectorAll('#card-changes [data-cf^="g"]')].find(e => e.textContent.includes("c/data")).click()`)
+	u.do(chromedp.WaitVisible(chromedp.CSS(`#tabs [data-tab="explorer"].on`)))
+	if sel := u.text("#tree .row.sel .tx"); sel != "data" {
+		t.Errorf("selected in the explorer: %q", sel)
+	}
+}

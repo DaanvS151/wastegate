@@ -191,7 +191,8 @@ It points out patterns worth a look: many failed requests, heavy listing, anonym
 
 Findings come first, ranked by what they cost each month, and every card says whether its number is measured or an estimate.
 
-- **What changed** since the previous saved scan: blobs added, deleted and modified, and the folders that grew or shrank most. Plus 30 days of billed capacity from Azure Monitor.
+- **What changed** since the previous saved scan: blobs added, deleted and modified, and the folders that grew or shrank most. Each change is pointed at once: a folder whose growth is spread over its sub-folders is listed instead of them, and a gone folder is named at its top. Plus 30 days of billed capacity from Azure Monitor.
+  - A renamed folder shows as deleted and added. A tier change isn't a change here: Azure doesn't touch a blob's modified date when its tier changes.
 - **Data health**, from the listing alone:
   - folders of small files (stricter for Parquet, ORC and Avro);
   - partitioned datasets with missing days, stale feeds or skew;
@@ -393,10 +394,12 @@ The tests run against a fake Blob service, a fake Data Lake (DFS) listing, a fak
   - the Delta inventory, and the log reader on a real table written by delta-rs (appends, a partition overwrite, a checkpoint, OPTIMIZE and an orphan file), including Iceberg metadata;
   - the Parquet decoder, on files pyarrow wrote with each encoding, codec and page version.
 - **OneLake:** workspaces and capacities, items, shortcuts left unscanned, read-only mode, and the Iceberg metadata folder OneLake makes up for each Delta table, which isn't counted.
+- **What changed:** new and deleted containers and folders, renames, rewrites at the same size, the lists of largest changes and their limits, where each change is pointed at (never twice), hidden data compared only when both scans measured it, and scans that stopped or missed folders not compared.
 - **History and undo:** every kind of change is logged blob by blob and undone against the fake service, with soft delete, Data Lake deletion IDs and container restore; changes made since are left alone; the log survives a restart.
 - **The page itself:** a headless Chrome or Edge drives the real interface against the fake service, and the tests check what reached the fake Azure, not just what the page shows:
   - the Cool-down card's tier change, the general tier dialog's defaults, and undo from History;
   - deleting a folder (with its typed confirmation) and restoring it;
+  - the What changed card after the account changed: its counts, both folder lists, the largest blobs, and a folder opening in the explorer;
   - the About panel.
   These are skipped when neither browser is installed (`WASTEGATE_BROWSER` picks one).
 
