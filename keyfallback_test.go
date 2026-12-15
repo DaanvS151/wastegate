@@ -194,8 +194,8 @@ func TestScanGoesOnPastRefusals(t *testing.T) {
 		t.Errorf("named refusal: %v", r.Meta["errorSamples"])
 	}
 
-	// Every container refuses: they're still shown, as Storage Explorer lists
-	// them, each marked, and a note says why.
+	// Every container refuses: they're still listed, each marked, and a note
+	// says why.
 	f2 := newFake(map[string][]*fakeBlob{"one": {blob("a", 1, now)}, "two": {blob("b", 2, now)}})
 	f2.forbidAll = true
 	ac2 := openFake(t, f2)

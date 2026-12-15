@@ -476,8 +476,8 @@ func (s *scanner) page(t *walkTask, p *blobPage) {
 // fail records a folder that couldn't be listed. A sign-in Azure doesn't accept
 // (401) ends the scan, as does the failure of a scan's only root. A refusal
 // (403) doesn't: access can be given per container, and per folder in Data
-// Lake, so the scan goes on with what can be read, as Storage Explorer shows
-// what can be opened. If every container refuses, scanAll ends it.
+// Lake, so the scan goes on with what can be read. If every container refuses,
+// scanAll still lists them, with why in a note.
 func (s *scanner) fail(t *walkTask, err error) {
 	var re *azcore.ResponseError
 	resp := errors.As(err, &re)

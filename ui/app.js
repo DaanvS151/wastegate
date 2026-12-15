@@ -1197,7 +1197,7 @@ function renderNotes() {
   }
   if (m.accessNote) notes.push(["access", "alert", `None of these containers can be read with this sign-in, so they show empty (marked ⚠): ${esc(m.accessNote)}`]);
   if (S.conn && S.conn.anonymous) notes.push(["anon", "info", "Opened anonymously, as a public container: read-only, and account settings, costs and Azure Monitor need a sign-in."]);
-  if (S.conn && S.conn.keyAuth) notes.push(["keyauth", "info", "Reading with the account key: your sign-in has no Storage Blob Data role on this account, but its role can read the account's keys, so Wastegate uses the key, as the Azure portal and Storage Explorer do. Changes are made with the key too; History records them under your name. The key stays in memory only."]);
+  if (S.conn && S.conn.keyAuth) notes.push(["keyauth", "info", "Reading with the account key: your sign-in has no Storage Blob Data role on this account, but its role can read the account's keys, so Wastegate uses the key. Changes are made with the key too; History records them under your name. The key stays in memory only."]);
   const svc = S.conn && S.conn.svc;
   if (svc && svc.versioning && !m.hiddenMeasured && !h) notes.push(["versions", "info", "Versioning is on: previous versions are billed but not listed here.", LIVE ? `<button class="btn sm" data-measure="1">Measure hidden data</button>` : ""]);
   if (!LIVE) notes.push(["report", "info", "This is a saved report: browsing only. Open it in Wastegate to download, re-tier or delete."]);

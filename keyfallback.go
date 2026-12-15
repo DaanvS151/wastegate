@@ -13,8 +13,8 @@ import (
 // keyFallback authorizes storage requests with the Microsoft Entra sign-in and,
 // when Azure refuses it for want of a data role (AuthorizationPermissionMismatch),
 // with the account key, if the sign-in may read the keys: Owner, Contributor,
-// Storage Account Contributor and the like. That is what the Azure portal and
-// Storage Explorer do. Once the key has been needed it is used from then on.
+// Storage Account Contributor and the like: a role that can read the keys can
+// read the data anyway. Once the key has been needed it is used from then on.
 // The key is read through Resource Manager when first needed, kept in memory
 // for this connection only, and never written anywhere.
 type keyFallback struct {
