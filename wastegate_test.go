@@ -45,6 +45,7 @@ type fakeBlob struct {
 	name, tier, btype, ctype string
 	size                     int64
 	mod, created             time.Time
+	accessed                 time.Time // last access tracking's time, when set
 	md5                      []byte
 	meta, tags               map[string]string
 	// What listings hide unless asked: a version (current or not), a snapshot,
@@ -657,6 +658,9 @@ func (f *fakeAccount) list(w http.ResponseWriter, cont string, blobs []*fakeBlob
 			if b.current {
 				head += "<IsCurrentVersion>true</IsCurrentVersion>"
 			}
+		}
+		if !b.accessed.IsZero() {
+			extra += "<LastAccessTime>" + b.accessed.UTC().Format(http.TimeFormat) + "</LastAccessTime>"
 		}
 		fmt.Fprintf(&sb, `<Blob><Name>%s</Name>%s<Properties><Creation-Time>%s</Creation-Time><Last-Modified>%s</Last-Modified><Etag>0x1</Etag><Content-Length>%d</Content-Length><Content-Type>%s</Content-Type><Content-Encoding />%s<BlobType>%s</BlobType>%s<ServerEncrypted>true</ServerEncrypted></Properties><OrMetadata /></Blob>`,
 			xmlText(b.name), head, b.created.UTC().Format(http.TimeFormat), b.mod.UTC().Format(http.TimeFormat), b.size, xmlText(b.ctype), md, b.btype, extra)

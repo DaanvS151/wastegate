@@ -57,7 +57,7 @@ func (x *cmpFake) scan(include string) *result {
 	}
 	s.run(ctx, roots, 4)
 	finalize(root)
-	return &result{root: root, account: "acct", scope: "acct", started: x.now, idx: ix, topFiles: 1000, include: include}
+	return &result{root: root, account: "acct", scope: "acct", started: x.now, idx: ix, topFiles: 1000, include: include, access: s.accessSeen.Load()}
 }
 
 // set replaces the account's content.

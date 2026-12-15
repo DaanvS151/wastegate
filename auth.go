@@ -674,6 +674,8 @@ type priceTable struct {
 	PerGB      [nTiers]float64 `json:"perGB"`
 	PageGB     float64         `json:"pageGB,omitempty"` // standard page blobs: their own meter, about three times Hot
 	Write10k   [nTiers]float64 `json:"write10k"`         // write operations per 10,000, by tier: what a tier change costs
+	Read10k    [nTiers]float64 `json:"read10k"`          // read operations per 10,000, by tier
+	Retrieval  [nTiers]float64 `json:"retrieval"`        // per GB read, by tier (Cool, Cold, Archive)
 	HotBands   []priceBand     `json:"hotBands,omitempty"`
 }
 
@@ -763,7 +765,7 @@ func fetchPrices(ctx context.Context, region, kind, sku string, hns bool, curren
 	if v, ok := priceCache.Load(key); ok {
 		return v.(*priceTable), nil
 	}
-	filter := fmt.Sprintf("serviceName eq '%s' and armRegionName eq '%s' and priceType eq 'Consumption' and productName eq '%s' and (contains(meterName, 'Data Stored') or contains(meterName, 'Write Operations'))", service, region, prod)
+	filter := fmt.Sprintf("serviceName eq '%s' and armRegionName eq '%s' and priceType eq 'Consumption' and productName eq '%s' and (contains(meterName, 'Data Stored') or contains(meterName, 'Write Operations') or contains(meterName, 'Read Operations') or contains(meterName, 'Data Retrieval'))", service, region, prod)
 	u := "https://prices.azure.com/api/retail/prices?currencyCode=" + url.QueryEscape("'"+currency+"'") + "&$filter=" + url.QueryEscape(filter)
 	pt := &priceTable{Currency: currency, Region: region, Redundancy: red, Product: prod}
 	client := &http.Client{Timeout: 20 * time.Second}
@@ -793,8 +795,11 @@ func fetchPrices(ctx context.Context, region, kind, sku string, hns bool, curren
 			return nil, err
 		}
 		for _, it := range r.Items {
-			ops := strings.Contains(it.Meter, "Write Operations") && !strings.Contains(it.Meter, "Iterative") && strings.Contains(it.Unit, "10K")
-			if !strings.Contains(it.Unit, "GB/Month") && !ops {
+			plain := !strings.Contains(it.Meter, "Iterative") && !strings.Contains(it.Meter, "Priority") // not list operations or high-priority rehydration
+			ops := strings.Contains(it.Meter, "Write Operations") && plain && strings.Contains(it.Unit, "10K")
+			reads := strings.Contains(it.Meter, "Read Operations") && plain && strings.Contains(it.Unit, "10K")
+			retrieval := strings.Contains(it.Meter, "Data Retrieval") && plain && it.Unit == "1 GB"
+			if !strings.Contains(it.Unit, "GB/Month") && !ops && !reads && !retrieval {
 				continue
 			}
 			tier := uint8(255)
@@ -816,9 +821,16 @@ func fetchPrices(ctx context.Context, region, kind, sku string, hns bool, curren
 			if tier > 4 {
 				continue
 			}
-			if ops {
+			if ops || reads || retrieval {
 				if it.MinUnits == 0 {
-					pt.Write10k[tier] = it.Price
+					switch {
+					case ops:
+						pt.Write10k[tier] = it.Price
+					case reads:
+						pt.Read10k[tier] = it.Price
+					default:
+						pt.Retrieval[tier] = it.Price
+					}
 				}
 				continue
 			}

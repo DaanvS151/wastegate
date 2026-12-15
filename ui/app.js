@@ -597,11 +597,20 @@ function pumpEstate() {
 }
 const drawEstateSoon = debounce(() => { if (S.pickSrc === "estate") renderEstate(); }, 200);
 // estateFindings are the few things worth a look, each with the accounts it holds.
+// savingTip spells out an account's saving: storage, reads, once.
+function savingTip(s) {
+  const c = s.currency;
+  return [`Storage: −${money(s.storage, c)} / month for ${fmtBytes(s.hotOld)} of Hot data ${s.byAccess ? "not read or changed" : "unchanged"} for 90+ days (scanned ${fmtDate(Date.parse(s.scanned) / 1000)})`,
+    s.byAccess ? "Reads: none, it wasn't read in that time" : s.readErr ? `Reads: not known (${s.readErr})` : !s.read.ops ? "Reads: none in the last 30 days" : `Reads: up to +${money(s.reads, c)} / month, if all ${fmtInt(s.read.ops)} reads of ${fmtBytes(s.read.bytes)} in the last 30 days came from it`,
+    s.once >= 0.01 ? `Once: ≈ ${money(s.once, c)} to move ≈ ${fmtInt(s.blobs)} blobs` : ""].filter(Boolean).join("\n");
+}
 function estateFindings(rows) {
   const big = r => r.m.bytes >= 2 ** 30;
   const out = [
     { key: "savings", rows: rows.filter(r => r.save >= 0.01 && !r.fixed),
-      say: (n, one) => `Savings found in ${n}`, why: "Hot data unchanged for 90 days or more when last scanned: a lifecycle rule can move it to Cool. Fix… opens the rule, ready to preview." },
+      say: (n, one) => `Savings found in ${n}`, why: "Hot data not used for 90 days or more when last scanned, net of what reads could cost in Cool. Fix… opens the rule, ready to preview." },
+    { key: "unclear", rows: rows.filter(r => r.unclear && !r.fixed),
+      say: (n, one) => `Reads could outweigh the saving in ${n}`, why: "Moving old Hot data to Cool saves on storage, but last month's reads would cost more in Cool if they came from it. Last access tracking shows which data is read." },
     { key: "norules", rows: rows.filter(r => r.m.rules && r.m.rules.count === 0 && big(r)),
       say: (n, one) => `${n} with no lifecycle rule`, why: "Nothing moves to a cooler tier or gets deleted automatically." },
     { key: "versions", rows: rows.filter(r => r.m.svc && r.m.svc.versioning && r.m.rules && !r.m.rules.versionCleanup),
@@ -628,7 +637,8 @@ function renderEstate() {
     // A rule or tier change applied since the scan: the saving may be under way.
     const since = m.saving ? Date.parse(m.saving.scanned) : Infinity;
     const fixed = (S.acts || []).find(x => x.accountId && x.accountId.toLowerCase() === a.id.toLowerCase() && ["lifecycle", "tier"].includes(x.kind) && !x.undoneBy && x.status === "done" && Date.parse(x.started) > since);
-    rows.push({ a, m, grow, cost: m.cost ? m.cost.monthly : -1, save: m.saving ? m.saving.monthly : -1, fixed });
+    const sv = m.saving;
+    rows.push({ a, m, grow, cost: m.cost ? m.cost.monthly : -1, save: sv ? sv.monthly : -1, unclear: !!sv && sv.storage >= 0.01 && sv.monthly < 0.01, fixed });
   }
   const done = rows.length + failed.length, total = accts.length, cur = (rows.find(r => r.m.cost) || {}).m?.cost?.currency || "USD";
   const sum = f => rows.reduce((s, r) => s + f(r), 0);
@@ -640,7 +650,8 @@ function renderEstate() {
   const findings = estateFindings(rows), f = findings.find(x => x.key === e.filter);
   const list = (f ? f.rows : rows).slice().sort(f && f.key === "savings" ? (x, y) => y.save - x.save : (x, y) => (y.cost - x.cost) || (y.m.bytes - x.m.bytes));
   const saveCell = r => r.fixed ? `<span class="faint" title="${esc(r.fixed.title)}">${r.fixed.kind === "lifecycle" ? "rule" : "tiers"} changed ${esc(ago(Date.parse(r.fixed.started) / 1000))}</span>`
-    : r.save >= 0.01 ? `${money(r.save, r.m.saving.currency)} <button class="btn sm est-act" data-fix="${esc(r.a.id)}" title="Opens ${esc(r.a.name)} with a rule moving Hot data unchanged for 90 days to Cool, previewed on every blob, to apply or not">Fix…</button>`
+    : r.save >= 0.01 ? `<span title="${esc(savingTip(r.m.saving))}">${money(r.save, r.m.saving.currency)}</span> <button class="btn sm est-act" data-fix="${esc(r.a.id)}" title="Opens ${esc(r.a.name)} with a rule moving Hot data not used for 90 days to Cool, previewed on every blob, to apply or not">Fix…</button>`
+    : r.unclear ? `<span class="faint" title="${esc(savingTip(r.m.saving))}">unclear</span>`
     : r.m.saving ? `<span class="faint">—</span>` : `<button class="btn ghost sm est-act" data-scan="${esc(r.a.id)}" title="Scan ${esc(r.a.name)} to find what can be saved">Scan</button>`;
   const shown = e.all ? list : list.slice(0, EST_SHOW);
   const where = a => [a.subscriptionName || a.subscription, dirs > 1 ? dirName(a.tenant) : ""].filter(Boolean).join(" · ");
@@ -648,13 +659,13 @@ function renderEstate() {
     <div class="facts est-tiles">
       ${tile("Stored", fmtBytes(bytes), `in ${fmtInt(rows.length)} account${rows.length === 1 ? "" : "s"}${dirs > 1 ? ` · ${fmtInt(dirs)} directories` : ""}`)}
       ${tile("List price", cost ? `${money(cost, cur)} <span class="est-unit">/ month</span>` : "—", "storage only, at list prices")}
-      ${tile("Could save", scanned.length ? `${money(save, cur)} <span class="est-unit">/ month</span>` : "—", scanned.length ? `found in ${fmtInt(scanned.length)} scanned account${scanned.length === 1 ? "" : "s"} · ${fmtInt(rows.length - scanned.length)} not scanned` : "scan an account to find savings")}
+      ${tile("Could save", scanned.length ? `${money(save, cur)} <span class="est-unit">/ month</span>` : "—", scanned.length ? `net of reads · ${fmtInt(scanned.length)} of ${fmtInt(rows.length)} accounts scanned` : "scan an account to find savings")}
       ${tile("Last 30 days", withGrowth.length ? fmtDelta(grow) : "—", withGrowth.length && from > 0 ? `${grow >= 0 ? "+" : "−"}${fmtPct(Math.abs(grow) / from * 100)}` : "not known yet")}
     </div>
     <p class="faint est-note">${done < total ? `<span class="spinner"></span> Measured ${fmtInt(done)} of ${fmtInt(total)} accounts · ` : ""}From Azure Monitor (updated about daily) and each account's settings, no scans. Blob storage only, hidden data included.${failed.length ? ` ${fmtInt(failed.length)} account${failed.length === 1 ? "" : "s"} couldn't be measured.` : ""} <button class="btn ghost sm" id="estRefresh">${ic("refresh")}Refresh</button></p>
     ${findings.length ? `<div class="est-look"><h3>Where to look first</h3>${findings.map(x => {
       const b = x.rows.reduce((s, r) => s + r.m.bytes, 0), c = x.rows.reduce((s, r) => s + Math.max(0, r.cost), 0), n = x.rows.length;
-      return `<button type="button" class="est-find${e.filter === x.key ? " on" : ""}" data-find="${x.key}"><span><b>${x.say(`${fmtInt(n)} account${n === 1 ? "" : "s"}`, n === 1)}</b><small>${x.why}</small></span><span class="est-fig">${x.key === "savings" ? `${money(x.rows.reduce((s, r) => s + r.save, 0), cur)} / month<small>${fmtBytes(x.rows.reduce((s, r) => s + r.m.saving.hotOld, 0))} to move</small>` : x.key === "growing" ? fmtDelta(x.rows.reduce((s, r) => s + r.grow, 0)) : x.key === "empty" ? "" : `${fmtBytes(b)}${c ? `<small>${money(c, cur)} / month</small>` : ""}`}</span></button>`;
+      return `<button type="button" class="est-find${e.filter === x.key ? " on" : ""}" data-find="${x.key}"><span><b>${x.say(`${fmtInt(n)} account${n === 1 ? "" : "s"}`, n === 1)}</b><small>${x.why}</small></span><span class="est-fig">${x.key === "savings" ? `${money(x.rows.reduce((s, r) => s + r.save, 0), cur)} / month<small>${fmtBytes(x.rows.reduce((s, r) => s + r.m.saving.hotOld, 0))} to move</small>` : x.key === "unclear" ? `${money(x.rows.reduce((s, r) => s + r.m.saving.storage, 0), cur)} on storage<small>reads up to ${money(x.rows.reduce((s, r) => s + r.m.saving.reads, 0), cur)}</small>` : x.key === "growing" ? fmtDelta(x.rows.reduce((s, r) => s + r.grow, 0)) : x.key === "empty" ? "" : `${fmtBytes(b)}${c ? `<small>${money(c, cur)} / month</small>` : ""}`}</span></button>`;
     }).join("")}</div>` : ""}
     <div class="est-table">
       <div class="est-thead"><h3>${f ? esc(f.say(`${fmtInt(f.rows.length)} account${f.rows.length === 1 ? "" : "s"}`, f.rows.length === 1)) : "Accounts by monthly price"}</h3>${f ? `<button class="btn ghost sm" id="estClear">${ic("x")}Show all accounts</button>` : ""}</div>
@@ -998,6 +1009,11 @@ async function loadTree() {
     runPendingFix();
   } catch (e) { console.warn(e); }
 }
+// accessRules says whether rules can go by last access: tracking is on.
+function accessRules() {
+  const svc = S.conn && S.conn.svc;
+  return svc ? !!svc.lastAccessTracking : !!(S.meta && S.meta.access);
+}
 // runPendingFix finishes the Overview's Fix…: once the account is open, the
 // cool-down rule waits in the builder, previewed on every blob, to apply or not.
 function runPendingFix() {
@@ -1005,7 +1021,7 @@ function runPendingFix() {
   if (!f || !id || id.toLowerCase() !== f.id.toLowerCase()) return;
   S.pendingFix = null;
   setTab("insights");
-  lifecycleBuilder("cool", [], { cool: f.days });
+  lifecycleBuilder("cool", [], { cool: f.days, by: accessRules() ? "access" : "modified" });
 }
 function setData(d) {
   const keep = S.root ? { open: new Set(), focus: S.focus && keyOf(S.focus), sel: S.sel && !S.sel.ref ? keyOf(S.sel) : null } : null;
@@ -2687,7 +2703,7 @@ function lifecycleBuilder(preset, prefixes, overrides) {
     $("#lcRules").innerHTML = `<div class="lc-presets"><span class="muted">Start from:</span>${Object.entries(LC_PRESETS).map(([k, p]) => `<button type="button" class="btn sm" data-preset="${k}">${esc(p.label)}</button>`).join("")}</div>
       ${st.rules.map((r, i) => `<div class="lc-rule"><div class="lc-head"><input class="input" data-name="${i}" value="${esc(r.name)}" title="Rule name" spellcheck="false">${st.rules.length > 1 ? `<button type="button" class="btn ghost sm iconbtn" data-del="${i}" title="Remove this rule">${ic("x")}</button>` : ""}</div>
         <label class="field">Applies to<input class="input" data-pre="${i}" value="${esc(r.prefixes.join(", "))}" placeholder="the whole account, or container/folder/, … (comma-separated)" spellcheck="false"></label>
-        <div class="lc-group"><b>Current blobs</b> <select class="input lc-by" data-by="${i}"><option value="modified" ${r.by !== "created" ? "selected" : ""}>by days since last change</option><option value="created" ${r.by === "created" ? "selected" : ""}>by days since creation</option></select>
+        <div class="lc-group"><b>Current blobs</b> <select class="input lc-by" data-by="${i}"><option value="modified" ${r.by !== "created" ? "selected" : ""}>by days since last change</option><option value="created" ${r.by === "created" ? "selected" : ""}>by days since creation</option>${svcNow().lastAccessTracking || r.by === "access" ? `<option value="access" ${r.by === "access" ? "selected" : ""}>by days since last read or change</option>` : ""}</select>
           ${field(i, "cool", "Move to Cool after", "")}${field(i, "cold", "Move to Cold after", "")}${tierOffered(4) ? field(i, "archive", "Move to Archive after", "offline until rehydrated") : `<label class="lc-f off"><input type="checkbox" disabled><span>Move to Archive after</span><span class="faint">not available for ${esc(S.prices.prices.redundancy)} accounts</span></label>`}${field(i, "delete", "Delete after", "")}</div>
         <div class="lc-group"><b>Previous versions</b>${field(i, "versions", "Delete after", svcNow().versioning ? "versioning is on" : "versioning is off")}</div>
         <div class="lc-group"><b>Snapshots</b>${field(i, "snapshots", "Delete after", "")}</div></div>`).join("")}
@@ -2718,7 +2734,7 @@ function lifecycleBuilder(preset, prefixes, overrides) {
     const seq = ++st.seq;
     $("#lcSim") && ($("#lcSim").innerHTML = `<div class="empty"><span class="spinner"></span>Simulating on every blob…</div>`);
     let sim;
-    try { sim = await api("/api/lifecycle/simulate", { rules: st.rules }); } catch (e) { st.sim = null; st.simErr = e.message; if ($("#lcSim")) $("#lcSim").innerHTML = `<div class="empty">${ic("alert")}${esc(e.message)}</div>`; return; }
+    try { [sim] = await Promise.all([api("/api/lifecycle/simulate", { rules: st.rules }), loadReads()]); } catch (e) { st.sim = null; st.simErr = e.message; if ($("#lcSim")) $("#lcSim").innerHTML = `<div class="empty">${ic("alert")}${esc(e.message)}</div>`; return; }
     st.simErr = "";
     if (seq !== st.seq || !$("#lcSim")) return;
     st.sim = sim;
@@ -2734,21 +2750,28 @@ function lifecycleBuilder(preset, prefixes, overrides) {
       ["Delete current blobs", sim.delete, cost(sim.delete)], ["Delete previous versions", sim.delVersions, cost(sim.delVersions)], ["Delete snapshots", sim.delSnapshots, cost(sim.delSnapshots)],
       ["Move to Archive", sim.toArchive, cost(sim.toArchive, 4)], ["Move to Cold", sim.toCold, cost(sim.toCold, 3)], ["Move to Cool", sim.toCool, cost(sim.toCool, 2)],
     ].filter(r => r[1].count);
-    const saving = rows.reduce((a, r) => a + r[2], 0);
+    let saving = rows.reduce((a, r) => a + r[2], 0);
     const less = c => (c >= 0.01 ? "−" + money(c, cur) : "under " + money(0.01, cur));
+    // Moved data that's read costs more: unless every rule goes by last access, count a month of reads as if from it.
+    const to = sim.toArchive.count ? 4 : sim.toCold.count ? 3 : sim.toCool.count ? 2 : 0;
+    const rd = S.reads && !S.reads.loading && !S.reads.error ? S.reads : null;
+    const rc = to && rt && rd && st.rules.some(r => r.by !== "access") ? readCost(pr, to, rd, S.meta.hns) : 0;
+    saving -= rc;
     const once = pr ? (sim.toCool.count * pr.write10k[2] + sim.toCold.count * pr.write10k[3] + sim.toArchive.count * pr.write10k[4]) / 10000 : 0;
     const notes = [];
     if (!sim.measured && (st.rules.some(r => r.versions || r.snapshots))) notes.push(`This scan didn't list previous versions and snapshots, so they aren't counted here. <button type="button" class="btn sm" data-measure="1">Measure hidden data</button>`);
     const svc = svcNow();
     if (svc.softDelete && (sim.delete.count + sim.delVersions.count + sim.delSnapshots.count)) notes.push(`Soft delete is on: what the rules delete stays recoverable, and billed, for ${svc.softDeleteDays} more days.`);
     if (sim.keptVersions.count) notes.push(`Previous versions newer than the limit stay: ${fmtBytes(sim.keptVersions.bytes)} now. With the rule, the total settles around the versions made in that many days, instead of growing.`);
+    if (rc >= 0.01) notes.push(`Which data is read isn't known, so the last 30 days of reads count as if all came from what moves. ${svc.lastAccessTracking ? "Go by days since last read or change to move only data nobody reads." : "Last access tracking would show which data is read."}`);
     if (sim.toArchive.count) notes.push("Archived blobs are offline: reading one takes hours of rehydration and costs more. Blobs leaving Cool, Cold or Archive before 30, 90 or 180 days are charged as if they had stayed.");
     notes.push("Azure runs lifecycle rules about once a day; changes can take up to 24 hours to start.");
     const flist = a => a.folders.slice(0, 5).map(f => `<div>${ic("folder")}<span class="tx">${esc(f.cont + "/" + f.path)}</span><span class="muted">${fmtBytes(f.bytes)}</span></div>`).join("");
     return `<h4 class="minihead">What these rules would do today${tagHTML(sim.measured ? "simulated on every blob" : "simulated on current blobs")}</h4>
       ${rows.length ? `<table class="recon"><thead><tr><th></th><th class="num">Items</th><th class="num">Size</th><th class="num">Storage cost</th></tr></thead><tbody>
         ${rows.map(([l, a, c]) => `<tr><td><details class="meters"><summary>${l}</summary><div class="minilist">${flist(a)}</div></details></td><td class="num">${fmtInt(a.count)}</td><td class="num" title="${exact(a.bytes)}">${fmtBytes(a.bytes)}</td><td class="num">${rt ? less(c) + "/mo" : "—"}</td></tr>`).join("")}
-        <tr class="total"><td><b>In all</b></td><td></td><td></td><td class="num"><b>${rt ? less(saving) + " / month" : "—"}</b></td></tr></tbody></table>
+        ${rc >= 0.01 ? `<tr><td title="${fmtInt(rd.ops)} reads of ${fmtBytes(rd.bytes)} in the last 30 days, all counted as from the moved data">Reads, at most</td><td></td><td></td><td class="num">+${money(rc, cur)}/mo</td></tr>` : ""}
+        <tr class="total"><td><b>In all</b></td><td></td><td></td><td class="num"><b>${!rt ? "—" : saving < 0 ? `+${money(-saving, cur)} / month, at most` : less(saving) + " / month"}</b></td></tr></tbody></table>
         ${once ? `<p class="muted">One-off: ${fmtInt(sim.toCool.count + sim.toCold.count + sim.toArchive.count)} tier changes, about ${money(once, cur)} in write operations.</p>` : ""}`
       : `<p class="muted">Nothing in this account matches these rules today.</p>`}
       ${notes.map(n => `<div class="callout">${ic("info")}<span>${n}</span></div>`).join("")}
@@ -2789,7 +2812,8 @@ async function applyRules(st) {
 }
 // lcPolicyRule mirrors the server's policy for one builder rule, for wording.
 function lcPolicyRule(r) {
-  const age = r.by === "created" ? "daysAfterCreationGreaterThan" : "daysAfterModificationGreaterThan", base = {};
+  const age = { created: "daysAfterCreationGreaterThan", access: "daysAfterLastAccessTimeGreaterThan" }[r.by] || "daysAfterModificationGreaterThan", base = {};
+  if (r.by === "access" && r.cool > 0) base.enableAutoTierToHotFromCool = true;
   for (const [k, n] of [["cool", "tierToCool"], ["cold", "tierToCold"], ["archive", "tierToArchive"], ["delete", "delete"]]) if (r[k] > 0) base[n] = { [age]: r[k] };
   const actions = {};
   if (Object.keys(base).length) actions.baseBlob = base;
@@ -2972,6 +2996,53 @@ async function loadPrices(force) {
   renderStrip();
   if (S.tab === "insights") renderInsights();
   if (S.tab === "explorer") renderDetails();
+}
+// readCost is what rd's reads would cost more from tier `to` than from Hot:
+// retrieval per GB and the dearer read operations; Data Lake bills a read
+// operation per 4 MiB. The server's readCost, the same way.
+function readCost(pr, to, rd, hns) {
+  if (!pr || !pr.read10k || !rd) return 0;
+  const ops = hns ? Math.max(rd.ops, rd.bytes / 2 ** 22) : rd.ops;
+  return (rd.bytes / 2 ** 30) * (pr.retrieval[to] || 0) + (ops / 1e4) * Math.max(0, (pr.read10k[to] || 0) - (pr.read10k[1] || 0));
+}
+// coolCalcHTML lays out coolCalc: storage, reads, once.
+function coolCalcHTML(cc, to, cur) {
+  if (!cc) return "";
+  const row = (l, sub, v) => `<tr><td>${l}${sub ? `<small>${sub}</small>` : ""}</td><td class="num">${v}</td></tr>`;
+  const amt = x => (x >= 0.01 ? money(x, cur) : "under " + money(0.01, cur));
+  return `<table class="recon cc-calc"><tbody>
+    ${row(`Storage, Hot → ${TIERS[to]}`, "", `−${amt(cc.storage)} / month`)}
+    ${cc.byAccess ? "" : cc.rd && !cc.rd.ops ? row("Reads", "none in the last 30 days", "—") : row("Reads, at most", cc.rd ? `${fmtInt(cc.rd.ops)} reads of ${fmtBytes(cc.rd.bytes)} in 30 days, all counted as from this data` : cc.error ? esc(cc.error) : "", cc.rd ? `+${amt(cc.reads)} / month` : cc.loading ? `<span class="spinner"></span>` : "not known")}
+    ${cc.once >= 0.01 ? row("Moving it, once", `≈ ${fmtInt(cc.blobs)} tier changes`, amt(cc.once)) : ""}
+  </tbody></table>`;
+}
+// loadReads fetches the open account's last 30 days of reads from Azure Monitor,
+// once; the promise settles when they're in (or can't be had).
+function loadReads() {
+  const id = S.conn && S.conn.info && S.conn.info.id;
+  if (!LIVE || !id) return Promise.resolve();
+  if (S.reads && S.reads.id === id) return S.reads.p;
+  const p = api("/api/reads?id=" + encodeURIComponent(id)).then(r => { S.reads = r.error ? { id, p, error: r.error } : { id, p, ops: r.ops, bytes: r.bytes }; }, e => { S.reads = { id, p, error: e.message }; })
+    .then(() => { if (S.tab === "insights") renderInsights(); });
+  S.reads = { id, p, loading: true };
+  return p;
+}
+// coolCalc prices moving `bytes` of Hot data to tier `to`: the storage it saves,
+// what reads could cost there, and the net. Data aged by last read wasn't read, so
+// reads aren't charged. Otherwise which data is read isn't known, and the last 30
+// days of reads count as if all came from it: the worst case. net is null while
+// the reads aren't known.
+function coolCalc(bytes, to) {
+  const pr = S.prices && S.prices.prices, rt = rates(), r = S.root;
+  if (!rt || !bytes) return null;
+  const storage = (bytes / 2 ** 30) * (rt[1] - rt[to]);
+  const blobs = r.tb[1] > 0 ? Math.round((bytes / r.tb[1]) * r.tc[1]) : 0;
+  const once = pr.write10k ? (blobs / 1e4) * (pr.write10k[to] || 0) : 0;
+  if (S.meta.access) return { storage, net: storage, byAccess: true, blobs, once };
+  const rd = S.reads && S.conn && S.conn.info && S.reads.id === S.conn.info.id && !S.reads.loading && !S.reads.error ? S.reads : null;
+  if (!rd) return { storage, net: null, blobs, once, loading: !!(S.reads && S.reads.loading), error: S.reads && S.reads.error };
+  const reads = readCost(pr, to, rd, S.meta.hns);
+  return { storage, reads, net: storage - reads, rd, blobs, once };
 }
 function rates() {
   const pt = S.prices && S.prices.prices;
@@ -3379,7 +3450,9 @@ function renderInsights() {
   const cur = pr && pr.currency;
   const th = S.coolTh ?? 2, target = tierOffered(S.coolTo ?? 2) ? S.coolTo ?? 2 : 2;
   const hotOld = r.hb.slice(th).reduce((a, b) => a + b, 0);
-  const save = rt ? (hotOld / 2 ** 30) * (rt[1] - rt[target]) : 0;
+  if (!m.access && hotOld > 0) loadReads();
+  const cc = coolCalc(hotOld, target);
+  const save = cc ? (cc.net ?? cc.storage) : 0;
   const picks = coolPicks(th);
   // cost card
   let cost;
@@ -3427,7 +3500,9 @@ function renderInsights() {
   else if (h && !h.measured) finds.push({ id: "hidden", icon: "alert", usd: rt ? hiddenCost(h) : 0, bytes: h.gap, title: `${fmtBytes(h.gap)} billed but not in listings`, sub: "Most likely " + hiddenCauses().slice(0, 2).join(" or ") + ". Not measured yet.", val: rt ? approx(hiddenCost(h)) : "", note: "billed now" });
   // OneLake: Wastegate only reads it, tiers aren't set here, and its files carry no MD5.
   const oneLake = !!(S.conn && S.conn.fabric);
-  if (hotOld > 0 && !oneLake) finds.push({ id: "cool", icon: "layers", usd: save, bytes: hotOld, title: `${fmtBytes(hotOld)} of Hot data unchanged for ${ageLabel}`, sub: `Moving it to ${TIERS[target]} lowers its storage cost`, val: rt ? approx(save) : "", note: "could save" });
+  const unclear = cc && cc.net != null && cc.net < 0.01;
+  if (hotOld > 0 && !oneLake) finds.push({ id: "cool", icon: "layers", usd: unclear ? 0 : save, bytes: hotOld, title: `${fmtBytes(hotOld)} of Hot data ${m.access ? "not used" : "unchanged"} for ${ageLabel}`,
+    sub: unclear ? `Reads could cost more in ${TIERS[target]} than moving saves` : `Moving it to ${TIERS[target]} lowers its cost${cc && cc.net == null && !cc.byAccess ? ", before reads" : ""}`, val: rt && !unclear ? approx(save) : "", note: unclear ? "" : "could save" });
   if (wasted > 0) finds.push({ id: "dups", icon: "dup", usd: rt ? (wasted / 2 ** 30) * avg : 0, bytes: wasted, title: `${fmtBytes(wasted)} in duplicate copies`, sub: `${fmtInt(dupGroups)} groups of identical blobs`, val: rt ? approx((wasted / 2 ** 30) * avg) : "", note: "could save" });
   // What the account is billed for, by group: the big non-storage lines are findings too.
   const lmc = S.costs && S.costs.lastMonth;
@@ -3442,11 +3517,12 @@ function renderInsights() {
   const cards = {
     hidden: h ? hiddenCard(h, rt, approx, tag) : "",
     cool: `<div class="card" id="card-cool"><h3>${ic("layers")}Cool-down opportunities${tag("estimate")}</h3>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="muted">Hot data not changed in</span>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="muted">Hot data ${m.access ? "not used" : "not changed"} in</span>
         <select class="input" id="coolTh" style="width:auto"><option value="1">30+ days</option><option value="2">90+ days</option><option value="3">180+ days</option><option value="4">1+ year</option></select>
         <span class="muted">moved to</span><select class="input" id="coolTo" style="width:auto">${[2, 3, 4].filter(tierOffered).map(t => `<option value="${t}">${TIERS[t]}</option>`).join("")}</select></div>
-      <div class="lead">${fmtBytes(hotOld)}${rt ? `<span class="muted" style="font-size:14px;font-weight:500"> · saves ${approx(save)}</span>` : ""}</div>
-      <p>Based on last-modified dates${svc && svc.lastAccessTracking ? "" : " (last read isn't tracked)"}. Reads from cooler tiers cost more, and minimum storage days apply.${LIVE && S.conn && S.conn.info ? ` <button class="btn sm" data-lc="cool">${ic("layers")}Make it a rule…</button>` : ""}</p>
+      <div class="lead">${fmtBytes(hotOld)}${cc ? `<span class="muted" style="font-size:14px;font-weight:500"> · ${cc.byAccess ? `saves ${approx(cc.net)}` : cc.net == null ? `saves up to ${approx(cc.storage)}` : cc.net >= 0.01 ? `saves at least ${money(cc.net, cur)} / month` : "may cost more than it saves"}</span>` : ""}</div>
+      ${coolCalcHTML(cc, target, cur)}
+      <p>${m.access ? "By last read or change: none of it was read in that time." : `By last change. ${svc && svc.lastAccessTracking ? "Last access tracking is on: scan again to see which data is read." : "Last access tracking is off, so which data is read isn't known."}`} Data leaving ${TIERS[target]} within ${[0, 0, 30, 90, 180][target]} days is charged as if it stayed.${LIVE && S.conn && S.conn.info ? ` <button class="btn sm" data-lc="cool">${ic("layers")}Make it a rule…</button>` : ""}</p>
       ${picks.length ? `<div class="minilist">${picks.map(([n, b], i) => `<div data-cp="${i}">${ic("folder")}<span class="tx">${esc(full(ref(n)))}</span><span class="muted">${fmtBytes(b)}</span>${WR() ? `<button class="btn sm" data-cpt="${i}">Change tier</button>` : ""}</div>`).join("")}</div>` : `<p class="faint">Nothing in Hot is that old.</p>`}
     </div>`,
     dups: oneLake ? `<div class="card" id="card-dups"><h3>${ic("dup")}Duplicates${tag("not measured")}</h3><p>OneLake files carry no Content-MD5, so identical files can't be found from a listing.</p></div>`
@@ -3489,7 +3565,7 @@ function renderInsights() {
   $$("[data-dinfo]", v).forEach(b => (b.onclick = () => deltaDetail(dtab(b.dataset.dinfo))));
   $$("[data-lc]", v).forEach(b => (b.onclick = e => {
     e.stopPropagation();
-    const over = b.dataset.lc === "cool" ? { cool: 0, [["", "", "cool", "cold", "archive"][target]]: [0, 30, 90, 180, 365][th] } : null;
+    const over = b.dataset.lc === "cool" ? { cool: 0, [["", "", "cool", "cold", "archive"][target]]: [0, 30, 90, 180, 365][th], by: accessRules() ? "access" : "modified" } : null;
     lifecycleBuilder(b.dataset.lc, b.dataset.lcp ? b.dataset.lcp.split("|") : [], over);
   }));
   $$("[data-hp]", v).forEach(d => (d.onclick = () => { setTab("explorer"); select(hidPicks[+d.dataset.hp][0], true); }));

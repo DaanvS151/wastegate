@@ -26,7 +26,7 @@ import (
 type lcRule struct {
 	Name     string   `json:"name"`
 	Prefixes []string `json:"prefixes"` // container/path; empty: the whole account
-	By       string   `json:"by"`       // base blob age: "modified" (default) or "created"
+	By       string   `json:"by"`       // base blob age: "modified" (default), "created" or "access" (last access tracking)
 	Cool     int      `json:"cool"`
 	Cold     int      `json:"cold"`
 	Archive  int      `json:"archive"`
@@ -70,8 +70,14 @@ func lcPolicy(rules []lcRule) []map[string]any {
 	for i, r := range rules {
 		base := map[string]any{}
 		age := "daysAfterModificationGreaterThan"
-		if r.By == "created" {
+		switch r.By {
+		case "created":
 			age = "daysAfterCreationGreaterThan"
+		case "access":
+			age = "daysAfterLastAccessTimeGreaterThan"
+			if r.Cool > 0 { // a blob read again goes back to Hot, so data in use isn't charged Cool's read prices
+				base["enableAutoTierToHotFromCool"] = true
+			}
 		}
 		for _, a := range []struct {
 			name string
@@ -244,8 +250,11 @@ func simulateLifecycle(root *node, ix *blobIndex, rules []lcRule, measured bool,
 				best := 0 // 4 delete, 3 archive, 2 cold, 1 cool
 				for _, r := range match {
 					age := days(rc.mod)
-					if r.By == "created" && rc.created > 0 {
+					switch {
+					case r.By == "created" && rc.created > 0:
 						age = days(rc.created)
+					case r.By == "access" && rc.accessed > rc.mod: // never read since tracking began: Azure counts from then, at most this
+						age = days(rc.accessed)
 					}
 					for lvl, d := range []int{0, r.Cool, r.Cold, r.Archive, r.Delete} {
 						if lvl > best && d > 0 && age > int64(d) {

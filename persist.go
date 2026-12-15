@@ -77,6 +77,7 @@ type savedMeta struct {
 	DupTotals  dupTotals   `json:"dupTotals"`
 	Moved      sinceCount  `json:"moved"`
 	NoVersions bool        `json:"noVersions"`
+	Access     bool        `json:"access,omitempty"` // Hot data by last use: blobs carried last access times
 	DirEntries int64       `json:"dirEntries"`
 	Throttles  int         `json:"throttles"`
 	Blobs      int64       `json:"blobs"`
@@ -277,7 +278,7 @@ func saveScan(res *result) error { // call with the app's lock held for reading
 	// The details last: a scan counts as saved once they exist.
 	m := savedMeta{Version: version, Scope: res.scope, Account: res.account, Auth: res.auth, Include: res.include, Started: res.started,
 		Seconds: res.seconds, Reqs: res.reqs, Errs: res.errs, ErrMsgs: res.errMsgs, TopFiles: res.topFiles, HNS: res.hns, Dups: res.dups,
-		DupTotals: res.dupTotals, Moved: res.moved, NoVersions: res.noVersions, DirEntries: res.dirEntries, Throttles: res.throttles,
+		DupTotals: res.dupTotals, Moved: res.moved, NoVersions: res.noVersions, Access: res.access, DirEntries: res.dirEntries, Throttles: res.throttles,
 		Blobs: res.root.total.count, Bytes: res.root.total.size, Hidden: res.root.total.hiddenSize(), Stamp: stamp}
 	data, _ := json.Marshal(m)
 	if err := os.WriteFile(base+".json", data, 0o600); err != nil {
@@ -371,7 +372,7 @@ func loadSaved(scope, stamp string, withIndex bool) (*result, error) {
 	return &result{
 		root: root, account: m.Account, scope: m.Scope, auth: m.Auth, started: m.Started, seconds: m.Seconds,
 		reqs: m.Reqs, errs: m.Errs, errMsgs: m.ErrMsgs, include: m.Include, topFiles: m.TopFiles, hns: m.HNS,
-		dups: m.Dups, dupTotals: m.DupTotals, idx: ix, moved: m.Moved, noVersions: m.NoVersions,
+		dups: m.Dups, dupTotals: m.DupTotals, idx: ix, moved: m.Moved, noVersions: m.NoVersions, access: m.Access,
 		dirEntries: m.DirEntries, throttles: m.Throttles, savedStamp: m.Stamp, fromDisk: true,
 	}, nil
 }

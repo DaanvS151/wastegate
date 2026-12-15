@@ -102,7 +102,10 @@ func (a *agg) hiddenSize() int64 {
 	return s
 }
 
-func (a *agg) add(size int64, tier, age uint8, mod int64) {
+// add counts a blob: age is by last change; use is by last use (last change or,
+// where last access tracking is on, last read, whichever is later), which is what
+// decides whether Hot data can move to a cooler tier without costing more in reads.
+func (a *agg) add(size int64, tier, age, use uint8, mod int64) {
 	a.size += size
 	a.count++
 	a.tiers[tier] += size
@@ -110,9 +113,9 @@ func (a *agg) add(size int64, tier, age uint8, mod int64) {
 	a.ages[age] += size
 	switch tier {
 	case 1:
-		a.hot[age] += size
+		a.hot[use] += size
 	case 2:
-		a.cool[age] += size
+		a.cool[use] += size
 	}
 	if mod > a.newest {
 		a.newest = mod
@@ -243,7 +246,12 @@ func (n *node) addExt(ext string, size int64) {
 }
 
 func (n *node) addFile(b *blobItem, rel string, k int, now int64) {
-	n.direct.add(b.Size, b.Tier, ageBucket(b.Modified, now), b.Modified)
+	age := ageBucket(b.Modified, now)
+	use := age
+	if b.Accessed > b.Modified {
+		use = ageBucket(b.Accessed, now)
+	}
+	n.direct.add(b.Size, b.Tier, age, use, b.Modified)
 	n.addExt(extOf(rel), b.Size)
 	e := fileEntry{size: b.Size, mod: b.Modified, created: b.Created, tier: b.Tier, btype: b.BlobType}
 	switch {
@@ -349,6 +357,7 @@ type scanner struct {
 	moved, movedBytes              atomic.Int64 // current blobs modified after the scan started
 	dirEntries                     atomic.Int64 // directory entries (Data Lake accounts list them like blobs)
 	refusedRoots                   atomic.Int64 // containers (roots) that refused access
+	accessSeen                     atomic.Bool  // a blob carried a last access time: tracking is on
 
 	mu      sync.Mutex
 	errMsgs []string
@@ -437,6 +446,9 @@ func (s *scanner) page(t *walkTask, p *blobPage) {
 			continue
 		}
 		n.addFile(b, rel, s.topFiles, s.now)
+		if b.Accessed > 0 && !s.accessSeen.Load() {
+			s.accessSeen.Store(true)
+		}
 		if b.Modified >= s.now {
 			s.moved.Add(1)
 			s.movedBytes.Add(b.Size)

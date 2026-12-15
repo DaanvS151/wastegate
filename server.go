@@ -153,6 +153,7 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("GET /api/compare", a.apiCompare)
 	mux.HandleFunc("GET /api/capacity/history", a.apiCapacityHistory)
 	mux.HandleFunc("GET /api/traffic", a.apiTraffic)
+	mux.HandleFunc("GET /api/reads", a.apiReads)
 	mux.HandleFunc("GET /api/lifecycle", a.apiLifecycle)
 	mux.HandleFunc("POST /api/lifecycle/simulate", a.apiLifecycleSimulate)
 	mux.HandleFunc("POST /api/lifecycle/apply", a.writeGuard(a.apiLifecycleApply))
@@ -1168,7 +1169,7 @@ func (a *app) scanAll(ctx context.Context, conn *connection, s *scanner) (*resul
 		reqs: s.reqs.Load(), errs: s.errs.Load(), errMsgs: errMsgs, partial: partial,
 		include: conn.Include, topFiles: a.topFiles, hns: conn.HNS, dups: dups, dupTotals: dupTot,
 		moved: sinceCount{s.moved.Load(), s.movedBytes.Load()}, noVersions: conn.client.noVersions.Load(), throttles: throttleCount(conn.client),
-		dirEntries: s.dirEntries.Load(), accessNote: accessNote,
+		dirEntries: s.dirEntries.Load(), accessNote: accessNote, access: s.accessSeen.Load(),
 	}, nil
 }
 

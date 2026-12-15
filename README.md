@@ -168,7 +168,11 @@ Double-click a file, or press Space.
 - where to look first: savings found, accounts with no lifecycle rule, accounts that keep every old version (versioning on, no rule deletes them), accounts that grew more than 10% in a month, and empty accounts. Each one narrows the table to its accounts;
 - every account by monthly list price, with its size, what it could save and its 30-day change. A click opens it.
 
-**Savings** come from each account's newest complete scan saved on this PC: Hot data unchanged for 90 days or more then, priced at Hot minus Cool, as the Insights page's cool-down does. An account never scanned shows **Scan** instead. **Fix…** opens the account with a lifecycle rule moving that data to Cool, previewed on every blob before you apply it (and undoable from History). Once a rule or tier change is applied, the account shows it instead of the saving.
+**Savings** come from each account's newest complete scan saved on this PC: Hot data not used for 90 days or more, priced at Hot minus Cool, **net of reads**. Cool stores for less but charges more for each read and per GB read, so moving data that's in use can cost more:
+- Where last access tracking is on, a scan ages each blob by its last read or change, so data read lately isn't counted, and what is counted wasn't read. **Fix…** then makes a rule by last access, and anything read again moves back to Hot.
+- Where it's off, which data is read isn't known. Azure Monitor's count of the account's reads over the last 30 days (Get Blob calls and the GB they returned) is charged as if every read came from the moved data: the worst case. A saving shown is one at least; where reads could cost more, the account shows **unclear** instead, and the tooltip has the figures.
+
+The one-off cost of the tier changes is shown too. An account never scanned shows **Scan**. **Fix…** opens the account with the rule, previewed on every blob (reads included) before you apply it, and undoable from History. Once a rule or tier change is applied, the account shows it instead of the saving. The Insights page's cool-down card works the same way, for the open scan.
 
 It reads Azure Monitor's size by tier and 30-day history (blob storage, hidden data included), each account's protection settings and lifecycle policy, and list prices, priced as the Insights page prices them. Answers are kept for an hour, so a second look costs nothing; **Refresh** asks again.
 

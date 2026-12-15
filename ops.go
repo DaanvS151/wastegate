@@ -466,6 +466,7 @@ func (a *app) rescan(ctx context.Context, cont, p string, shallow bool) error {
 		a.rev++
 		res.rev = a.rev
 		res.dupsStale = true
+		res.access = res.access || s.accessSeen.Load()
 	}
 	a.mu.Unlock()
 	a.hub.send(map[string]any{"type": "tree"})

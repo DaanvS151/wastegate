@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"sort"
@@ -293,4 +295,82 @@ func (a *app) apiTraffic(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	writeJSONResp(w, arm.traffic(ctx, id, r.URL.Query().Get("range")))
+}
+
+// readStats is 30 days of reads from an account's blobs, as Azure Monitor
+// counts them: Get Blob calls (and Data Lake file reads) and the bytes they
+// returned.
+type readStats struct {
+	Ops   int64 `json:"ops"`
+	Bytes int64 `json:"bytes"`
+}
+
+// reads asks Azure Monitor for the account's reads over the last 30 days: one
+// query, totals only.
+func (a *armClient) reads(ctx context.Context, id string) (*readStats, error) {
+	r, err := a.metrics(ctx, id, url.Values{"metricnames": {"Transactions,Egress"}, "aggregation": {"Total"}, "interval": {"FULL"},
+		"timespan": {"P30D"}, "$filter": {"ApiName eq 'GetBlob' or ApiName eq 'ReadFile'"}})
+	if err != nil {
+		return nil, err
+	}
+	out := &readStats{}
+	for _, v := range r.Value {
+		for _, ts := range v.Timeseries {
+			for _, d := range ts.Data {
+				if d.Total == nil {
+					continue
+				}
+				switch v.Name.Value {
+				case "Transactions":
+					out.Ops += int64(*d.Total)
+				case "Egress":
+					out.Bytes += int64(*d.Total)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// readsOf is an account's reads, kept for an hour like Azure Monitor's other figures.
+func (a *app) readsOf(ctx context.Context, info *accountInfo) (*readStats, error) {
+	arm := a.armFor(info.ID, info.Tenant)
+	if arm == nil {
+		return nil, errors.New("needs a Microsoft Entra ID sign-in")
+	}
+	data, err := a.monitorCache().get("reads|"+info.ID, monitorTTL, false, func() (any, error) { return arm.reads(ctx, info.ID) })
+	if err != nil {
+		return nil, err
+	}
+	var rd readStats
+	if err := json.Unmarshal(data, &rd); err != nil {
+		return nil, err
+	}
+	return &rd, nil
+}
+
+// apiReads is the open account's reads: GET /api/reads?id=…
+func (a *app) apiReads(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	info := a.accountByID(id)
+	if info == nil { // opened some other way: the connection knows it
+		a.mu.RLock()
+		if c := a.conn; c != nil && c.Info != nil && strings.EqualFold(c.Info.ID, id) {
+			acc := *c.Info
+			info = &acc
+		}
+		a.mu.RUnlock()
+	}
+	if info == nil {
+		writeJSONResp(w, map[string]string{"error": "the account isn't known here"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	rd, err := a.readsOf(ctx, info)
+	if err != nil { // the page says so where reads would be: not a failed request
+		writeJSONResp(w, map[string]string{"error": shortErr(err)})
+		return
+	}
+	writeJSONResp(w, rd)
 }
