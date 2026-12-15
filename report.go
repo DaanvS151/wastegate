@@ -97,7 +97,7 @@ func (r *result) writeData(w *bufio.Writer, maxNodes int, extra map[string]any) 
 	}
 	rootKind := r.root.kind
 	meta := map[string]any{
-		"version": version, "account": r.account, "scope": r.scope, "auth": r.auth,
+		"version": version, "about": aboutBasics(), "account": r.account, "scope": r.scope, "auth": r.auth,
 		"cont": r.root.cont, "prefix": r.root.prefix, "rootKind": rootKind,
 		"started": r.started.UTC().Format(time.RFC3339), "now": r.started.Unix(), "seconds": r.seconds,
 		"blobs": r.root.total.count, "bytes": r.root.total.size, "folders": r.root.folders,

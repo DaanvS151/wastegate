@@ -506,6 +506,15 @@ table.mini th { color: var(--ink2); font-weight: 600; }
 .dialog.wide { width: min(760px, 100%); }
 .dialog.full { width: min(1500px, 100%); height: calc(100vh - 40px); }
 .dialog.full .dbody { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dialog.about { width: min(600px, 100%); }
+.about-top { display: flex; align-items: center; gap: 14px; }
+.about-top > div { display: grid; gap: 2px; }
+.about-top b { font-size: 15px; }
+.about-text { margin: 0; max-height: 260px; overflow: auto; padding: 10px 12px; background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; font: 11.5px/1.5 var(--mono); white-space: pre-wrap; user-select: text; }
+.about-parts { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; font-size: 12.5px; }
+.about-parts li { display: flex; gap: 10px; justify-content: space-between; }
+.about-parts .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.about-full > summary { cursor: pointer; font-size: 12.5px; color: var(--ink2); margin-bottom: 6px; }
 .pv { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 .pv-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 12.5px; color: var(--ink2); }
 .pv-bar { font-size: 12.5px; color: var(--ink2); }

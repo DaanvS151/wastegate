@@ -255,12 +255,14 @@ function initials(id) {
 function whoHTML() {
   const id = S.st && S.st.auth.identity;
   return id ? `<button class="who" id="whoBtn" title="${esc(id.name)} · ${esc(id.user)}">${esc(initials(id))}</button>`
-    : S.st && S.st.auth.method ? `<button class="btn ghost sm" id="whoBtn">${ic("key")}${esc(S.st.auth.methodName)}</button>` : "";
+    : S.st && S.st.auth.method ? `<button class="btn ghost sm" id="whoBtn">${ic("key")}${esc(S.st.auth.methodName)}</button>`
+    : `<button class="btn ghost iconbtn" id="aboutBtn" title="About Wastegate">${ic("info")}</button>`;
 }
 function topBar(extra = "") {
   return `<header class="top"><div class="brand">${logo}</div>${extra}<div class="grow"></div>${whoHTML()}</header>`;
 }
 function wireWho() {
+  if ($("#aboutBtn")) $("#aboutBtn").onclick = aboutDialog;
   const b = $("#whoBtn");
   if (!b) return;
   b.onclick = e => {
@@ -273,6 +275,8 @@ function wireWho() {
       a.entra ? { label: "Storage accounts", icon: "db", action: () => go("picker") } : null,
       { label: "Use a different sign-in", icon: "key", action: () => { S.method = null; go("signin"); } },
       { label: "Sign out", icon: "x", action: async () => { await api("/api/signout", {}); S.method = null; go("signin"); refreshState(); } },
+      "-",
+      { label: "About Wastegate", icon: "info", action: aboutDialog },
     ]);
   };
 }
@@ -907,7 +911,7 @@ function buildMain() {
       ${LIVE ? `<button class="btn iconbtn" id="rescanBtn" title="Scan again">${ic("refresh")}</button>` : ""}
       <button class="btn iconbtn" id="detBtn" title="Show or hide details">${ic("panel")}</button>
       <button class="btn iconbtn" id="exportBtn" title="Export">${ic("download")}</button>
-      ${LIVE ? `<span id="whoSlot"></span>` : ""}
+      ${LIVE ? `<span id="whoSlot"></span>` : `<button class="btn iconbtn" id="aboutBtn" title="About Wastegate">${ic("info")}</button>`}
     </header>
     <div id="scanbarSlot"></div>
     <div class="strip" id="strip"></div>
@@ -932,7 +936,7 @@ function buildMain() {
       <section class="view" id="v-activity" hidden></section>
       <aside class="details" id="details"><div class="dsplit" id="detSplit" title="Drag to resize, double-click to reset"></div><div class="pane" id="detPane"></div></aside>
     </main></div>`;
-  if (LIVE) { $("#whoSlot").outerHTML = whoHTML(); wireWho(); }
+  if (LIVE) { $("#whoSlot").outerHTML = whoHTML(); wireWho(); } else $("#aboutBtn").onclick = aboutDialog;
   $("#acctBtn").onclick = () => { if (LIVE) go(S.authOK ? "picker" : "signin"); };
   $$("#tabs button").forEach(b => (b.onclick = () => setTab(b.dataset.tab)));
   $("#gq").oninput = debounce(e => { S.ff.q = e.target.value; if (S.tab !== "files") setTab("files"); else runSearch(); }, 250);
@@ -3398,6 +3402,37 @@ function renderActivity() {
   $$("[data-cancel]", v).forEach(b => (b.onclick = () => api("/api/jobs/cancel", { id: b.dataset.cancel })));
   $$("[data-open]", v).forEach(b => (b.onclick = () => api("/api/open", { path: b.dataset.open }).catch(e => toast(e.message, "alert"))));
   if ($("#jClear")) $("#jClear").onclick = async () => { await api("/api/jobs/clear", {}); S.st.jobs = S.st.jobs.filter(j => j.status === "running"); renderActivity(); };
+}
+
+// ============================================================ about
+// aboutDialog shows what Wastegate is, who made it and the terms it comes under.
+// A saved report carries the basics; the running app adds its build, its folders
+// and the licence texts.
+async function aboutDialog() {
+  let a = {};
+  if (LIVE) { try { a = await api("/api/about"); } catch {} }
+  const base = (BOOT && BOOT.about) || (S.meta && S.meta.about) || {};
+  const ver = a.version || (S.st && S.st.version) || (BOOT && BOOT.version) || (S.meta && S.meta.version) || "";
+  const src = a.source || base.source || "", lic = a.license || base.license || "MIT";
+  const link = (u, t) => ({ html: `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>` });
+  const parts = (a.notices || "").split(/\n={78}\n/).slice(1).map(s => s.split("\n")[0]);
+  const body = `<div class="about-top">${logo}<div><b>Wastegate ${esc(ver)}</b><span class="muted">WizTree for Azure Storage and Microsoft Fabric</span></div></div>
+    ${kv([
+      ["Report made with", !LIVE && ver ? "Wastegate " + ver : ""],
+      ["Author", a.author || base.author],
+      ["Licence", `${lic}: free to use, copy, change and share, commercially too, as long as the licence notice stays with it. No warranty.`],
+      ["Source", src ? link(src, src.replace(/^https:\/\//, "")) : ""],
+      ["Build", a.go ? `${a.go} · ${a.os}/${a.arch}` : ""],
+      ["Settings", a.settings, true],
+      ["Saved scans", a.scans, true],
+    ])}
+    <p class="muted" style="margin:0">Wastegate runs on this PC. It connects only to the Microsoft services you use it with (Entra ID, Azure, Fabric) and any storage address you give it, and sends no usage data anywhere.</p>
+    ${a.licenseText ? sec(`${lic} licence`, "file", `<pre class="about-text">${esc(a.licenseText.trim())}</pre>`, false) : ""}
+    ${parts.length ? sec(`Third-party software (${parts.length})`, "box", `<p class="muted" style="margin:0">Wastegate is built with these, each under its own licence:</p>
+      <ul class="about-parts">${parts.map(p => { const m = p.match(/^(.*) \(([^)]*)\)$/); return `<li><span class="mono">${esc(m ? m[1] : p)}</span><span class="muted">${esc(m ? m[2] : "")}</span></li>`; }).join("")}</ul>
+      <details class="about-full"><summary>Full licence texts</summary><pre class="about-text">${esc(a.notices.trim())}</pre></details>`, false) : ""}
+    ${!LIVE && src ? `<p class="faint" style="margin:0">The licence texts are in the app and at the source link.</p>` : ""}`;
+  dialog({ title: "About Wastegate", body, actions: [{ label: "Close", kind: "primary" }], size: "about" });
 }
 
 // ============================================================ dialogs, menus, toasts
