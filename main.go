@@ -30,7 +30,7 @@ import (
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
-var version = "0.5.6"
+var version = "0.5.7"
 
 const usage = `Wastegate %s: see and manage what takes up space in Azure Storage and Microsoft Fabric OneLake.
 
