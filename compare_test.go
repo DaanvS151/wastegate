@@ -172,6 +172,27 @@ func TestCompareWhereChangeHappened(t *testing.T) {
 	}
 }
 
+// A tier change isn't a modification (the modified date stays), but it is a
+// change: counted, by from → to.
+func TestCompareTierMoves(t *testing.T) {
+	old := time.Now().AddDate(0, -1, 0)
+	x := newCmpFake(t, map[string][]*fakeBlob{"c": {blob("a", 100, old), blob("b", 200, old), blob("c", 300, old), blob("d", 5, old)}})
+	prev := x.scan("")
+	moved := []*fakeBlob{blob("a", 100, old), blob("b", 200, old), blob("c", 300, old), blob("d", 5, old)}
+	moved[0].tier, moved[1].tier, moved[2].tier = "Cool", "Cool", "Archive"
+	x.set(map[string][]*fakeBlob{"c": moved})
+	c := compareScans(prev, x.scan(""))
+	if c.Modified.Count != 0 || c.TierMoved != (countBytes{3, 600}) {
+		t.Fatalf("modified %+v, tier moved %+v", c.Modified, c.TierMoved)
+	}
+	if len(c.TierMoves) != 2 || c.TierMoves[0] != (tierMove{"Hot", "Cool", 2, 300}) || c.TierMoves[1] != (tierMove{"Hot", "Archive", 1, 300}) {
+		t.Errorf("moves: %+v", c.TierMoves)
+	}
+	if len(c.Growing)+len(c.Shrinking) != 0 {
+		t.Errorf("a tier change moved no bytes between folders: %v %v", deltaNames(c.Growing), deltaNames(c.Shrinking))
+	}
+}
+
 func TestCompareNothingIncompleteAndHidden(t *testing.T) {
 	old := time.Now().AddDate(0, -1, 0)
 	data := map[string][]*fakeBlob{"c": {blob("a/1", 10, old), blob("a/2", 20, old),

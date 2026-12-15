@@ -1,0 +1,26 @@
+# Runs every test, the interface tests in a real browser included, on each push
+# to main and on demand. Publishing is release.yml's job, on version tags.
+name: Test
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        env:
+          WASTEGATE_REQUIRE_BROWSER: "1"
+        run: go test -count=1 -v .

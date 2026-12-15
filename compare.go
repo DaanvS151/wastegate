@@ -47,8 +47,10 @@ type comparison struct {
 	NewHidden  int64         `json:"newHidden"`
 	Added      countBytes    `json:"added"`
 	Deleted    countBytes    `json:"deleted"`
-	Modified   countBytes    `json:"modified"` // bytes: their size now
-	ModDelta   int64         `json:"modDelta"` // modified blobs' net change in bytes
+	Modified   countBytes    `json:"modified"`  // bytes: their size now
+	ModDelta   int64         `json:"modDelta"`  // modified blobs' net change in bytes
+	TierMoved  countBytes    `json:"tierMoved"` // unchanged blobs now in another tier (a tier change leaves the modified date alone)
+	TierMoves  []tierMove    `json:"tierMoves"` // by from → to, most bytes first
 	TopAdded   []changeItem  `json:"topAdded"`
 	TopDeleted []changeItem  `json:"topDeleted"`
 	TopMod     []changeItem  `json:"topModified"`
@@ -58,12 +60,23 @@ type comparison struct {
 	Incomplete string        `json:"incomplete,omitempty"` // why the scans can't be compared, if they can't
 }
 
-type recInfo struct{ size, mod int64 }
+type recInfo struct {
+	size, mod int64
+	tier      uint8
+}
+
+type tierMove struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Count int64  `json:"count"`
+	Bytes int64  `json:"bytes"`
+}
 
 func compareScans(prev, cur *result) *comparison {
 	c := &comparison{From: prev.started, To: cur.started, OldBytes: prev.root.total.size, NewBytes: cur.root.total.size,
 		OldBlobs: prev.root.total.count, NewBlobs: cur.root.total.count, OldHidden: prev.root.total.hiddenSize(), NewHidden: cur.root.total.hiddenSize(),
-		Growing: []folderDelta{}, Shrinking: []folderDelta{}} // empty lists, never null
+		Growing: []folderDelta{}, Shrinking: []folderDelta{}, TierMoves: []tierMove{}} // empty lists, never null
+	moves := map[[2]uint8]*tierMove{}
 	// A scan that missed folders would show what it missed as deleted.
 	switch {
 	case cur.partial:
@@ -97,7 +110,7 @@ func compareScans(prev, cur *result) *comparison {
 		}
 		ix.each(n.idx, buf, func(r *record) {
 			if r.flags == 0 {
-				fn(r.name, recInfo{r.size, r.mod})
+				fn(r.name, recInfo{r.size, r.mod, r.tier})
 			}
 		})
 	}
@@ -128,6 +141,15 @@ func compareScans(prev, cur *result) *comparison {
 					c.Modified.Bytes += r.size
 					c.ModDelta += r.size - was.size
 					modified = append(modified, changeItem{n.cont, full(n, name), r.size, was.size, r.mod})
+				case was.tier != r.tier:
+					c.TierMoved.Count++
+					c.TierMoved.Bytes += r.size
+					k := [2]uint8{was.tier, r.tier}
+					if moves[k] == nil {
+						moves[k] = &tierMove{From: tierLabel(was.tier), To: tierLabel(r.tier)}
+					}
+					moves[k].Count++
+					moves[k].Bytes += r.size
 				}
 				delete(before, name)
 			})
@@ -226,6 +248,19 @@ func compareScans(prev, cur *result) *comparison {
 		}
 		return list
 	}
+	for _, m := range moves {
+		c.TierMoves = append(c.TierMoves, *m)
+	}
+	sort.Slice(c.TierMoves, func(i, j int) bool {
+		a, b := c.TierMoves[i], c.TierMoves[j]
+		if a.Bytes != b.Bytes {
+			return a.Bytes > b.Bytes
+		}
+		if a.Count != b.Count {
+			return a.Count > b.Count
+		}
+		return a.From+a.To < b.From+b.To
+	})
 	size := func(x changeItem) int64 { return x.Size }
 	c.TopAdded, c.TopDeleted = append([]changeItem{}, top(added, size)...), append([]changeItem{}, top(deleted, size)...)
 	c.TopMod = append([]changeItem{}, top(modified, func(x changeItem) int64 {
@@ -249,6 +284,15 @@ func compareScans(prev, cur *result) *comparison {
 		}
 	}
 	return c
+}
+
+// tierLabel names a tier code for people; a blob without one (page and append
+// blobs) has "no tier".
+func tierLabel(t uint8) string {
+	if int(t) < len(tierNames) && tierNames[t] != "" {
+		return tierNames[t]
+	}
+	return "no tier"
 }
 
 func abs64(v int64) int64 {

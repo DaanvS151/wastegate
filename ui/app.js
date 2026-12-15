@@ -3186,9 +3186,11 @@ function changesCard(tag) {
     const since = Date.parse(c.from) / 1000, cb = (x, label) => `<div class="fact"><small>${label}</small><b>${fmtInt(x.count)}</b><small>${fmtBytes(x.bytes)}</small></div>`;
     const flist = (list, sign) => list.slice(0, 8).map((f, i) => `<div data-cf="${sign}${i}">${ic("folder")}<span class="tx">${esc(full({ cont: f.cont, path: f.path }))}</span><span class="muted">${fmtDelta(f.new - f.old)}</span></div>`).join("");
     const blist = list => list.slice(0, 10).map(b => `<div>${ic("file")}<span class="tx" title="${esc(b.cont + "/" + b.path)}">${esc(b.cont + "/" + b.path)}</span><span class="muted">${b.old ? fmtBytes(b.old) + " → " : ""}${fmtBytes(b.size)}</span></div>`).join("");
-    const nothing = c.complete && !c.added.count && !c.deleted.count && !c.modified.count && c.newHidden === c.oldHidden;
+    c.tierMoves = c.tierMoves || []; c.tierMoved = c.tierMoved || { count: 0, bytes: 0 };
+    const nothing = c.complete && !c.added.count && !c.deleted.count && !c.modified.count && !c.tierMoved.count && c.newHidden === c.oldHidden;
     body = `<p>${nothing ? `Nothing changed since the scan of <b>${esc(fmtDate(since))}</b> (${esc(ago(since))}): every blob is the same.` : `Since the scan of <b>${esc(fmtDate(since))}</b> (${esc(ago(since))}): ${fmtDelta(c.newBytes - c.oldBytes)} and ${signedInt(c.newBlobs - c.oldBlobs)} blobs${c.newHidden >= 0 && c.oldHidden >= 0 && (c.newHidden || c.oldHidden) ? `, hidden data ${fmtDelta(c.newHidden - c.oldHidden)}` : ""}.`}${c.complete ? "" : " Folder totals only: one of the scans has no blob index."}</p>
-      ${c.complete ? `<div class="facts cfacts">${cb(c.added, "Added")}${cb(c.deleted, "Deleted")}<div class="fact"><small>Modified</small><b>${fmtInt(c.modified.count)}</b><small>${fmtDelta(c.modDelta)} net</small></div></div>` : ""}
+      ${c.complete ? `<div class="facts cfacts">${cb(c.added, "Added")}${cb(c.deleted, "Deleted")}<div class="fact"><small>Modified</small><b>${fmtInt(c.modified.count)}</b><small>${fmtDelta(c.modDelta)} net</small></div>${cb(c.tierMoved, "Changed tier")}</div>` : ""}
+      ${c.complete && c.tierMoves.length ? `<p class="muted tmoves" style="margin:0">Tier changes: ${c.tierMoves.slice(0, 6).map(m => `<b>${esc(m.from)} → ${esc(m.to)}</b> ${fmtBytes(m.bytes)} (${fmtInt(m.count)} ${m.count === 1 ? "blob" : "blobs"})`).join(" · ")}. A tier change leaves a blob's modified date alone, so these aren't counted as modified.</p>` : ""}
       <div class="dgrid">
         <div class="dsec"><h4 class="minihead">Grew most</h4>${c.growing.length ? `<div class="minilist">${flist(c.growing, "g")}</div>` : `<p class="faint">Nothing grew.</p>`}</div>
         <div class="dsec"><h4 class="minihead">Shrank most</h4>${c.shrinking.length ? `<div class="minilist">${flist(c.shrinking, "s")}</div>` : `<p class="faint">Nothing shrank.</p>`}</div>
@@ -3438,33 +3440,33 @@ function renderActivity() {
   $$("[data-open]", v).forEach(b => (b.onclick = () => api("/api/open", { path: b.dataset.open }).catch(e => toast(e.message, "alert"))));
   $$("[data-hist]", v).forEach(b => (b.onclick = () => historyDialog(b.dataset.hist)));
   if ($("#jClear")) $("#jClear").onclick = async () => { await api("/api/jobs/clear", {}); S.st.jobs = S.st.jobs.filter(j => j.status === "running"); renderActivity(); };
-  $("#hScope").value = S.histScope || (S.conn ? "acct" : "all");
-  $("#hScope").onchange = e => { S.histScope = e.target.value; renderHistory(); };
+  $("#hScope").value = S.actsScope || (S.conn ? "acct" : "all");
+  $("#hScope").onchange = e => { S.actsScope = e.target.value; renderHistory(); };
   renderHistory();
   loadHistory();
 }
 async function loadHistory() {
-  try { const r = await api("/api/actions"); S.hist = r.actions || []; S.histDir = r.dir || ""; } catch (e) { S.hist = null; S.histErr = e.message; }
+  try { const r = await api("/api/actions"); S.acts = r.actions || []; S.actsDir = r.dir || ""; } catch (e) { S.acts = null; S.actsErr = e.message; }
   if (S.tab === "activity") renderHistory();
 }
 const outcome = a => a.status === "done" ? "done" : a.status === "running" ? "running" : a.status;
 function renderHistory() {
   const el = $("#hist");
   if (!el) return;
-  if (!S.hist) { el.innerHTML = `<p class="faint">${S.histErr ? esc(S.histErr) : "Loading…"}</p>`; return; }
+  if (!S.acts) { el.innerHTML = `<p class="faint">${S.actsErr ? esc(S.actsErr) : "Loading…"}</p>`; return; }
   const acct = S.conn && S.conn.account, scope = ($("#hScope") && $("#hScope").value) || "all";
-  const list = S.hist.filter(a => scope === "all" || a.account === acct);
-  const shown = list.slice(0, S.histMore ? 2000 : 100);
+  const list = S.acts.filter(a => scope === "all" || a.account === acct);
+  const shown = list.slice(0, S.actsMore ? 2000 : 100);
   el.innerHTML = list.length ? `<div class="hist">${shown.map(a => `<div class="hrow ${a.undoneBy ? "undone" : ""}" data-h="${esc(a.id)}">
       ${ic(JOB_ICONS[a.kind] || "pulse")}<div class="hmain"><b>${esc(a.title)}</b><span class="muted">${esc(a.account)} · ${esc(a.who)} · ${esc(fmtDate(Date.parse(a.started) / 1000))}${a.changes ? ` · ${fmtInt(a.changes)} ${a.kind === "lifecycle" ? "policy" : a.changes === 1 ? "change" : "changes"}` : ""}${a.undoneBy ? " · undone" : ""}</span></div>
       <span class="pill ${a.status === "done" ? "good" : a.status === "running" ? "" : "bad"}">${esc(outcome(a))}</span>
       ${a.undo && a.undo.ok ? `<button class="btn sm" data-undo="${esc(a.id)}" ${a.account !== acct ? `disabled title="Open ${esc(a.account)} to undo this"` : ""}>${ic("undo")}Undo</button>` : ""}</div>`).join("")}</div>
       ${list.length > shown.length ? `<button class="btn sm" id="hMore">Show all ${fmtInt(list.length)}</button>` : ""}
-      ${S.histDir ? `<p class="faint" style="margin:0">Kept in ${esc(S.histDir)}</p>` : ""}`
+      ${S.actsDir ? `<p class="faint" style="margin:0">Kept in ${esc(S.actsDir)}</p>` : ""}`
     : `<div class="empty">${ic("pulse")}${scope === "all" ? "No changes made from this PC yet." : "No changes made to this account from this PC yet."}</div>`;
   $$("[data-h]", el).forEach(r => (r.onclick = e => { if (!e.target.closest("[data-undo]")) historyDialog(r.dataset.h); }));
-  $$("[data-undo]", el).forEach(b => (b.onclick = () => undoDialog(S.hist.find(a => a.id === b.dataset.undo))));
-  if ($("#hMore")) $("#hMore").onclick = () => { S.histMore = true; renderHistory(); };
+  $$("[data-undo]", el).forEach(b => (b.onclick = () => undoDialog(S.acts.find(a => a.id === b.dataset.undo))));
+  if ($("#hMore")) $("#hMore").onclick = () => { S.actsMore = true; renderHistory(); };
 }
 function protectText(p) {
   if (!p) return "";
