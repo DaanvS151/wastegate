@@ -164,9 +164,11 @@ Double-click a file, or press Space.
 ### Overview
 
 **Overview**, beside Storage accounts and Fabric, sums up every account the sign-in can see, in every directory, without scanning any:
-- four figures: what's stored, its monthly list price, the change over 30 days, and how much is in Hot;
-- where to look first: accounts with no lifecycle rule, accounts that keep every old version (versioning on, no rule deletes them), accounts that grew more than 10% in a month, and empty accounts. Each one narrows the table to its accounts;
-- every account by monthly list price, with its size, 30-day change and Hot share. A click opens it.
+- four figures: what's stored, its monthly list price, what could be saved, and the change over 30 days;
+- where to look first: savings found, accounts with no lifecycle rule, accounts that keep every old version (versioning on, no rule deletes them), accounts that grew more than 10% in a month, and empty accounts. Each one narrows the table to its accounts;
+- every account by monthly list price, with its size, what it could save and its 30-day change. A click opens it.
+
+**Savings** come from each account's newest complete scan saved on this PC: Hot data unchanged for 90 days or more then, priced at Hot minus Cool, as the Insights page's cool-down does. An account never scanned shows **Scan** instead. **Fix…** opens the account with a lifecycle rule moving that data to Cool, previewed on every blob before you apply it (and undoable from History). Once a rule or tier change is applied, the account shows it instead of the saving.
 
 It reads Azure Monitor's size by tier and 30-day history (blob storage, hidden data included), each account's protection settings and lifecycle policy, and list prices, priced as the Insights page prices them. Answers are kept for an hour, so a second look costs nothing; **Refresh** asks again.
 
@@ -182,6 +184,8 @@ Undo works from that record, where Azure allows it:
 - **Lifecycle rules:** the account's policy is put back as it was before (or removed, if it had none), if nobody changed it since.
 
 Anything changed since is left as it is, and the undo says which. An undo is recorded too.
+
+**What it did:** tier changes, deletes and lifecycle rules also record the account's size by tier and list price just before (from Azure Monitor, with a Microsoft Entra sign-in). Their details in History compare that with Azure Monitor's latest figures, e.g. "$12.40 / month less". Azure Monitor publishes about daily and lifecycle rules act within a day or two, so the difference shows up over the following days. It covers the whole account: anything else added or removed meanwhile counts too.
 
 ### Find
 

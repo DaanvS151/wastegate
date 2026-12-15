@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -25,6 +26,7 @@ type estateFake struct {
 	pageBlob map[string]int64            // account → page blob bytes (untiered)
 	svc      map[string]string           // account → blobServices answer
 	policy   map[string]string           // account → policy JSON, "" for none
+	later    bool                        // Monitor has published a newer figure
 }
 
 func (e *estateFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +35,9 @@ func (e *estateFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	acct := p[strings.Index(p, "/storageAccounts/")+len("/storageAccounts/"):]
 	acct, _, _ = strings.Cut(acct, "/")
 	now := time.Now().UTC().Truncate(time.Hour)
+	if e.later {
+		now = now.Add(24 * time.Hour)
+	}
 	point := func(t time.Time, v int64) string {
 		return fmt.Sprintf(`{"timeStamp":%q,"average":%d}`, t.Format(time.RFC3339), v)
 	}
@@ -77,6 +82,11 @@ func svcJSON(versioning bool, days int) string {
 }
 
 func estateSetup(t *testing.T) (*app, []accountInfo) {
+	a, accts, _ := estateSetupFake(t)
+	return a, accts
+}
+
+func estateSetupFake(t *testing.T) (*app, []accountInfo, *estateFake) {
 	t.Helper()
 	fake := &estateFake{
 		cap: map[string]map[string]int64{
@@ -108,7 +118,68 @@ func estateSetup(t *testing.T) (*app, []accountInfo) {
 	}
 	a := newApp(&config{}, 4, 1000, 1000)
 	a.cred, a.arm, a.accounts = &fakeCred{}, newARM(&fakeCred{}), accts
-	return a, accts
+	return a, accts, fake
+}
+
+// saveScanOf saves a scan of blobs as the newest scan of the whole account name.
+func saveScanOf(t *testing.T, name string, blobs []*fakeBlob) {
+	t.Helper()
+	x := newCmpFake(t, map[string][]*fakeBlob{"c": blobs})
+	x.now = time.Now().Add(-time.Hour)
+	res := x.scan("")
+	res.scope, res.account = name, name
+	if err := saveScan(res); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A saved scan gives the account's saving: Hot data unchanged 90 days or more,
+// priced at Hot minus Cool.
+func TestEstateSavingFromScan(t *testing.T) {
+	t.Setenv("WASTEGATE_SCANS_DIR", t.TempDir())
+	a, accts := estateSetup(t)
+	old, recent := time.Now().AddDate(0, 0, -200), time.Now().AddDate(0, 0, -10)
+	saveScanOf(t, "big", []*fakeBlob{blob("old/a", 300*gib, old), blob("old/b", 100*gib, old), blob("new/c", 50*gib, recent)})
+	m := a.measureAccount(context.Background(), a.armFor(accts[0].ID, ""), &accts[0], "USD")
+	if m.Saving == nil || m.Saving.HotOld != 400*gib || math.Abs(m.Saving.Monthly-400*(0.02-0.01)) > 1e-9 || m.Saving.Scanned == "" {
+		t.Fatalf("saving: %+v", m.Saving)
+	}
+	if v := a.measureAccount(context.Background(), a.armFor(accts[1].ID, ""), &accts[1], "USD"); v.Saving != nil {
+		t.Errorf("an account never scanned has no saving: %+v", v.Saving)
+	}
+}
+
+// A change records the account just before it; later, the result compares that
+// with Azure Monitor's newer figure.
+func TestActionResult(t *testing.T) {
+	t.Setenv("WASTEGATE_SCANS_DIR", t.TempDir())
+	t.Setenv("WASTEGATE_ACTIONS_DIR", t.TempDir())
+	a, accts, fake := estateSetupFake(t)
+	b := a.baselineOf(&connection{Info: &accts[0]})
+	if b == nil || b.Bytes != 1000*gib || math.Abs(b.Monthly-19) > 1e-9 {
+		t.Fatalf("baseline: %+v", b)
+	}
+	rec := a.actions.begin(action{Kind: "lifecycle", Title: "rule", Account: "big", AccountID: accts[0].ID, Baseline: b})
+	rec.record(change{Cont: "big", Kind: "policy"})
+	rec.finish(nil)
+	id := rec.id()
+	result := func() map[string]any {
+		w := httptest.NewRecorder()
+		a.apiActionResult(w, httptest.NewRequest("GET", "/api/actions/result?id="+id, nil))
+		var out map[string]any
+		json.Unmarshal(w.Body.Bytes(), &out)
+		return out
+	}
+	if r := result(); r["pending"] != true {
+		t.Errorf("before Monitor publishes again: %v", r)
+	}
+	fake.cap["big"] = map[string]int64{"Hot": 600 * gib, "Cool": 400 * gib}
+	fake.later = true
+	r := result()
+	now, _ := r["now"].(map[string]any)
+	if r["pending"] != false || now == nil || math.Abs(now["monthly"].(float64)-16) > 1e-9 {
+		t.Errorf("after: %v", r)
+	}
 }
 
 func TestEstateMeasures(t *testing.T) {
@@ -154,12 +225,21 @@ func TestEstateMeasures(t *testing.T) {
 
 // The page: four figures, what to look at first, and the accounts by price.
 func TestUIEstate(t *testing.T) {
+	t.Setenv("WASTEGATE_SCANS_DIR", t.TempDir())
 	_, accts := estateSetup(t)
+	old := time.Now().AddDate(0, 0, -200)
+	saveScanOf(t, "big", []*fakeBlob{blob("old/a", 300*gib, old), blob("old/b", 100*gib, old)})
 	f := newFake(map[string][]*fakeBlob{"c": {blob("a.bin", 1, time.Now())}})
 	u := startUI(t, f)
+	blobSrv := httptest.NewServer(newFake(map[string][]*fakeBlob{"c": {blob("old/a", 1, old)}}))
+	t.Cleanup(blobSrv.Close)
+	for i := range accts { // their data, if anything asks, is a fake's: nothing reaches Azure
+		accts[i].BlobEndpoint = blobSrv.URL + "/" + accts[i].Name + "/"
+	}
 	ap := u.ac.a
 	ap.mu.Lock()
 	ap.cred, ap.arm, ap.accounts, ap.accountsAt = &fakeCred{}, newARM(&fakeCred{}), accts, time.Now()
+	ap.spec = authSpec{Method: "cli"} // the Overview is for a Microsoft Entra sign-in
 	ap.mu.Unlock()
 	u.do(chromedp.Navigate(u.ac.base+"/?t="+ap.token), chromedp.WaitVisible(chromedp.CSS("#tabs")))
 	u.eval(`(() => { document.querySelector("#acctBtn").click(); return true; })()`)
@@ -172,13 +252,13 @@ func TestUIEstate(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	tiles := u.text(".est-tiles")
-	for _, want := range []string{"Stored\n1.04 TiB", "in 3 accounts", "$20.60 / month", "Last 30 days\n+200 GiB", "+23%", "In Hot\n90%"} {
+	for _, want := range []string{"Stored\n1.04 TiB", "in 3 accounts", "$20.60 / month", "Last 30 days\n+200 GiB", "+23%", "Could save\n$4.00 / month", "found in 1 scanned account · 2 not scanned"} {
 		if !strings.Contains(tiles, want) {
 			t.Errorf("tiles lack %q:\n%s", want, tiles)
 		}
 	}
 	look := u.text(".est-look")
-	for _, want := range []string{"1 account with no lifecycle rule", "1 account keeps every old version", "1 account grew more than 10% in a month", "1 account holds no data"} {
+	for _, want := range []string{"Savings found in 1 account", "400 GiB to move", "1 account with no lifecycle rule", "1 account keeps every old version", "1 account grew more than 10% in a month", "1 account holds no data"} {
 		if !strings.Contains(look, want) {
 			t.Errorf("findings lack %q:\n%s", want, look)
 		}
@@ -191,5 +271,17 @@ func TestUIEstate(t *testing.T) {
 	u.click(`[data-find="versions"]`)
 	if order := u.eval(`[...document.querySelectorAll(".est-rows tbody tr td:first-child b")].map(b => b.textContent).join(",")`); order != "vers" {
 		t.Errorf("filtered: %v", order)
+	}
+	u.click(`[data-find="versions"]`) // again: back to every account
+	if n := u.eval(`document.querySelectorAll(".est-rows [data-scan]").length`); n != float64(2) {
+		t.Errorf("Scan offered on the two accounts never scanned: %v", n)
+	}
+	// Fix…: the account opens from its saved scan, with the rule ready in the builder.
+	u.press(`.est-rows [data-fix]`)
+	u.do(chromedp.WaitVisible(chromedp.CSS(`[data-name="0"]`)))
+	name := u.eval(`document.querySelector('[data-name="0"]').value`)
+	days := u.eval(`document.querySelector('[data-d="0:cool"]').value`)
+	if name != "coolDown" || days != "90" || u.eval(`document.querySelector('#tabs [data-tab="insights"].on') !== null`) != true {
+		t.Errorf("the rule waiting: %v, %v days", name, days)
 	}
 }

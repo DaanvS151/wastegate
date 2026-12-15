@@ -39,30 +39,32 @@ type protection struct {
 }
 
 type action struct {
-	ID       string      `json:"id"`
-	Kind     string      `json:"kind"` // delete, tier, upload, edit, lifecycle, undo
-	Title    string      `json:"title"`
-	Account  string      `json:"account"`
-	Endpoint string      `json:"endpoint"`
-	Who      string      `json:"who"`
-	Started  time.Time   `json:"started"`
-	Ended    time.Time   `json:"ended,omitzero"`
-	Status   string      `json:"status"` // running, done, failed, canceled, interrupted
-	Done     int64       `json:"done"`
-	Failed   int64       `json:"failed"`
-	Skipped  int64       `json:"skipped"`
-	Bytes    int64       `json:"bytes"`
-	Message  string      `json:"message,omitempty"`
-	Errors   []string    `json:"errors,omitempty"`
-	Items    []opItem    `json:"items,omitempty"` // what was asked for (the first 20)
-	Tier     string      `json:"tier,omitempty"`
-	TierOpts *tierOpts   `json:"tierOpts,omitempty"`
-	Protect  *protection `json:"protect,omitempty"`
-	Changes  int64       `json:"changes"`        // lines in <id>.jsonl
-	Kept     bool        `json:"kept,omitempty"` // edit: the content before was kept somewhere
-	UndoOf   string      `json:"undoOf,omitempty"`
-	UndoneBy string      `json:"undoneBy,omitempty"`
-	LogError string      `json:"logError,omitempty"` // the changes couldn't all be written down
+	ID        string      `json:"id"`
+	Kind      string      `json:"kind"` // delete, tier, upload, edit, lifecycle, undo
+	Title     string      `json:"title"`
+	Account   string      `json:"account"`
+	Endpoint  string      `json:"endpoint"`
+	Who       string      `json:"who"`
+	Started   time.Time   `json:"started"`
+	Ended     time.Time   `json:"ended,omitzero"`
+	Status    string      `json:"status"` // running, done, failed, canceled, interrupted
+	Done      int64       `json:"done"`
+	Failed    int64       `json:"failed"`
+	Skipped   int64       `json:"skipped"`
+	Bytes     int64       `json:"bytes"`
+	Message   string      `json:"message,omitempty"`
+	Errors    []string    `json:"errors,omitempty"`
+	Items     []opItem    `json:"items,omitempty"` // what was asked for (the first 20)
+	Tier      string      `json:"tier,omitempty"`
+	TierOpts  *tierOpts   `json:"tierOpts,omitempty"`
+	Protect   *protection `json:"protect,omitempty"`
+	Changes   int64       `json:"changes"`             // lines in <id>.jsonl
+	Kept      bool        `json:"kept,omitempty"`      // edit: the content before was kept somewhere
+	AccountID string      `json:"accountId,omitempty"` // Resource Manager's ID, when known
+	Baseline  *baseline   `json:"baseline,omitempty"`  // the account as Azure Monitor saw it just before
+	UndoOf    string      `json:"undoOf,omitempty"`
+	UndoneBy  string      `json:"undoneBy,omitempty"`
+	LogError  string      `json:"logError,omitempty"` // the changes couldn't all be written down
 }
 
 // change is one thing an action changed.
@@ -403,6 +405,9 @@ func protectionOf(conn *connection) *protection {
 // beginAction starts recording a change to conn's account.
 func (a *app) beginAction(conn *connection, x action) *actionRec {
 	x.Account, x.Endpoint, x.Who, x.Protect = conn.Account, conn.client.base, a.who(), protectionOf(conn)
+	if conn.Info != nil {
+		x.AccountID = conn.Info.ID
+	}
 	if conn.fallback.usingKey() {
 		x.Who += " · with the account key"
 	}
@@ -1117,4 +1122,80 @@ func samePolicy(a, b json.RawMessage) bool {
 	xb, _ := json.Marshal(x)
 	yb, _ := json.Marshal(y)
 	return string(xb) == string(yb)
+}
+
+// ---------- what a change did, as Azure Monitor sees it ----------
+
+// baseline is an account's size by tier and its list price just before a change
+// that saves money (tier changes, deletes, lifecycle rules), to show later what
+// the change did. Azure Monitor publishes about daily, and lifecycle rules act
+// within a day or two, so the difference shows up over the following days.
+type baseline struct {
+	At       string        `json:"at"` // Azure Monitor's data time
+	Bytes    int64         `json:"bytes"`
+	Tiers    [nTiers]int64 `json:"tiers"`
+	Monthly  float64       `json:"monthly"`
+	Currency string        `json:"currency"`
+}
+
+// baselineOf reads the account's figures now: from the cache when Azure
+// Monitor was asked within the hour. Nil without a Microsoft Entra sign-in.
+func (a *app) baselineOf(conn *connection) *baseline {
+	if conn == nil || conn.Info == nil {
+		return nil
+	}
+	b, _ := a.measureNow(conn.Info, false)
+	return b
+}
+
+// measureNow is an account's size by tier and list price as Azure Monitor has
+// them; fresh asks again rather than using the hour-long cache.
+func (a *app) measureNow(info *accountInfo, fresh bool) (*baseline, error) {
+	arm := a.armFor(info.ID, info.Tenant)
+	if arm == nil {
+		return nil, errors.New("needs a Microsoft Entra ID sign-in")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	data, err := a.monitorCache().get("capacity|"+info.ID, monitorTTL, fresh, func() (any, error) { return arm.capacity(ctx, info.ID) })
+	if err != nil {
+		return nil, err
+	}
+	var c monitorCapacity
+	if err := json.Unmarshal(data, &c); err != nil {
+		return nil, err
+	}
+	pt, err := fetchPrices(ctx, info.Location, info.Kind, firstNonEmpty(info.SKU, "Standard_LRS"), info.HNS, firstNonEmpty(a.cfg.settings().Currency, "USD"))
+	if err != nil {
+		return nil, err
+	}
+	return &baseline{At: c.At, Bytes: c.Bytes, Tiers: c.Tiers, Monthly: monthlyListCost(pt, &c), Currency: pt.Currency}, nil
+}
+
+// apiActionResult compares an action's account now with just before it:
+// GET /api/actions/result?id=…
+func (a *app) apiActionResult(w http.ResponseWriter, r *http.Request) {
+	act, ok := a.actions.get(r.URL.Query().Get("id"))
+	if !ok {
+		fail(w, 404, errors.New("no such action"))
+		return
+	}
+	if act.Baseline == nil || act.AccountID == "" {
+		writeJSONResp(w, map[string]any{"none": true})
+		return
+	}
+	info := a.accountByID(act.AccountID)
+	if info == nil {
+		writeJSONResp(w, map[string]any{"error": "the account isn't in the account list now"})
+		return
+	}
+	now, err := a.measureNow(info, false)
+	if err == nil && now.At <= act.Baseline.At { // the hour-long cache may predate a new figure
+		now, err = a.measureNow(info, true)
+	}
+	if err != nil {
+		writeJSONResp(w, map[string]any{"error": shortErr(err)})
+		return
+	}
+	writeJSONResp(w, map[string]any{"before": act.Baseline, "now": now, "pending": now.At <= act.Baseline.At})
 }

@@ -279,7 +279,7 @@ func (a *app) apiJobStart(w http.ResponseWriter, r *http.Request) {
 	switch req.Kind {
 	case "delete":
 		title := "Delete " + what
-		rec := a.beginAction(conn, action{Kind: "delete", Title: title, Items: req.Items})
+		rec := a.beginAction(conn, action{Kind: "delete", Title: title, Items: req.Items, Baseline: a.baselineOf(conn)})
 		j = a.jobs.startWith("delete", title, total, bytes, rec, func(ctx context.Context, j *job) error { return a.runDelete(ctx, j, conn, req.Items, rec) })
 	case "tier":
 		t := strings.ToLower(req.Tier)
@@ -292,7 +292,7 @@ func (a *app) apiJobStart(w http.ResponseWriter, r *http.Request) {
 		}
 		title := "Move " + what + " to " + t
 		opts := req.TierOpts
-		rec := a.beginAction(conn, action{Kind: "tier", Title: title, Items: req.Items, Tier: t, TierOpts: &opts})
+		rec := a.beginAction(conn, action{Kind: "tier", Title: title, Items: req.Items, Tier: t, TierOpts: &opts, Baseline: a.baselineOf(conn)})
 		j = a.jobs.startWith("tier", title, total, bytes, rec, func(ctx context.Context, j *job) error {
 			return a.runTier(ctx, j, conn, req.Items, t, req.Priority, req.TierOpts, rec)
 		})
