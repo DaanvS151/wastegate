@@ -38,6 +38,7 @@ type result struct {
 	idx        *blobIndex   // every blob listed, for search; nil in reports
 	moved      sinceCount   // current blobs modified while the scan ran
 	noVersions bool         // the account can't list versions (Data Lake)
+	access     bool         // blobs carried last access times: Hot data is aged by last use
 	accessNote string       // set when no container could be read: why
 	dirEntries int64        // directory entries listed (Data Lake)
 	throttles  int          // times Azure answered "too busy" during the scan
@@ -106,7 +107,7 @@ func (r *result) writeData(w *bufio.Writer, maxNodes int, extra map[string]any) 
 		"include": r.include, "topFiles": r.topFiles, "prunedBelow": prunedBelow, "hns": r.hns,
 		"rev": r.rev, "dupsStale": r.dupsStale, "ageLabels": ageLabels,
 		"hidLabels": hidLabels, "hiddenMeasured": hiddenMeasured(r.include), "hidden": r.root.total.hiddenSize(),
-		"moved": r.moved, "indexed": r.idx != nil, "versionsUnsupported": r.noVersions, "dupTotals": r.dupTotals, "throttles": r.throttles, "saved": r.savedStamp, "fromDisk": r.fromDisk, "dirEntries": r.dirEntries, "accessNote": r.accessNote,
+		"moved": r.moved, "indexed": r.idx != nil, "versionsUnsupported": r.noVersions, "dupTotals": r.dupTotals, "throttles": r.throttles, "saved": r.savedStamp, "fromDisk": r.fromDisk, "dirEntries": r.dirEntries, "accessNote": r.accessNote, "access": r.access,
 	}
 	w.WriteString(`{"meta":`)
 	writeJSON(w, meta)

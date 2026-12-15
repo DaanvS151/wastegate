@@ -27,6 +27,7 @@ type estateFake struct {
 	svc      map[string]string           // account → blobServices answer
 	policy   map[string]string           // account → policy JSON, "" for none
 	later    bool                        // Monitor has published a newer figure
+	reads    map[string][2]int64         // account → 30 days of reads: operations, bytes
 }
 
 func (e *estateFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +46,10 @@ func (e *estateFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(p, "/providers/microsoft.insights/metrics"):
 		q := r.URL.Query()
 		switch {
+		case strings.Contains(q.Get("$filter"), "GetBlob"):
+			rd := e.reads[acct]
+			fmt.Fprintf(w, `{"value":[{"name":{"value":"Transactions"},"timeseries":[{"data":[{"timeStamp":%q,"total":%d}]}]},{"name":{"value":"Egress"},"timeseries":[{"data":[{"timeStamp":%q,"total":%d}]}]}]}`,
+				now.Format(time.RFC3339), rd[0], now.Format(time.RFC3339), rd[1])
 		case q.Get("metricnames") == "BlobCapacity" && q.Get("interval") == "P1D":
 			h := e.hist[acct]
 			fmt.Fprintf(w, `{"value":[{"name":{"value":"BlobCapacity"},"timeseries":[{"data":[%s,%s]}]}]}`, point(now.AddDate(0, 0, -30), h[0]), point(now, h[1]))
@@ -89,6 +94,8 @@ func estateSetup(t *testing.T) (*app, []accountInfo) {
 func estateSetupFake(t *testing.T) (*app, []accountInfo, *estateFake) {
 	t.Helper()
 	fake := &estateFake{
+		// 30 days of reads: big's would cost $2 a month from Cool, vers's more than moving saves.
+		reads: map[string][2]int64{"big": {2_000_000, 100 * gib}, "vers": {1_000_000, 500 * gib}},
 		cap: map[string]map[string]int64{
 			"big":   {"Hot": 900 * gib, "Cool": 100 * gib},
 			"vers":  {"Hot": 50 * gib, "": 10 * gib},
@@ -107,7 +114,9 @@ func estateSetupFake(t *testing.T) (*app, []accountInfo, *estateFake) {
 	armBase, armTransport = srv.URL, srv.Client()
 	// Prices, as fetchPrices keeps them: no call to the price service.
 	pt := &priceTable{Currency: "USD", Region: "southafricanorth", Redundancy: "LRS", PageGB: 0.06,
-		PerGB: [nTiers]float64{0.02, 0.02, 0.01, 0.004, 0.002, 0}, HotBands: []priceBand{{0, 0.02}, {51200, 0.019}}}
+		PerGB: [nTiers]float64{0.02, 0.02, 0.01, 0.004, 0.002, 0}, HotBands: []priceBand{{0, 0.02}, {51200, 0.019}},
+		Write10k: [nTiers]float64{0.05, 0.05, 0.1, 0.18, 0.1}, Read10k: [nTiers]float64{0.005, 0.005, 0.01, 0.1, 5},
+		Retrieval: [nTiers]float64{0, 0, 0.01, 0.03, 0.02}}
 	key := strings.Join([]string{"southafricanorth", productOf("StorageV2", false, "LRS"), "LRS", "USD"}, "|")
 	priceCache.Store(key, pt)
 	t.Cleanup(func() { priceCache.Delete(key) })
@@ -138,14 +147,33 @@ func saveScanOf(t *testing.T, name string, blobs []*fakeBlob) {
 func TestEstateSavingFromScan(t *testing.T) {
 	t.Setenv("WASTEGATE_SCANS_DIR", t.TempDir())
 	a, accts := estateSetup(t)
-	old, recent := time.Now().AddDate(0, 0, -200), time.Now().AddDate(0, 0, -10)
-	saveScanOf(t, "big", []*fakeBlob{blob("old/a", 300*gib, old), blob("old/b", 100*gib, old), blob("new/c", 50*gib, recent)})
-	m := a.measureAccount(context.Background(), a.armFor(accts[0].ID, ""), &accts[0], "USD")
-	if m.Saving == nil || m.Saving.HotOld != 400*gib || math.Abs(m.Saving.Monthly-400*(0.02-0.01)) > 1e-9 || m.Saving.Scanned == "" {
-		t.Fatalf("saving: %+v", m.Saving)
+	measure := func(i int) *estateSaving {
+		return a.measureAccount(context.Background(), a.armFor(accts[i].ID, ""), &accts[i], "USD").Saving
 	}
-	if v := a.measureAccount(context.Background(), a.armFor(accts[1].ID, ""), &accts[1], "USD"); v.Saving != nil {
-		t.Errorf("an account never scanned has no saving: %+v", v.Saving)
+	old, recent := time.Now().AddDate(0, 0, -200), time.Now().AddDate(0, 0, -10)
+	if v := measure(1); v != nil {
+		t.Errorf("an account never scanned has no saving: %+v", v)
+	}
+	// Without last access times, a month of reads counts as if all came from the
+	// moved data: 100 GiB retrieved ($1) and 2M reads at $0.005 more per 10,000 ($1).
+	saveScanOf(t, "big", []*fakeBlob{blob("old/a", 300*gib, old), blob("old/b", 100*gib, old), blob("new/c", 50*gib, recent)})
+	m := measure(0)
+	if m == nil || m.HotOld != 400*gib || m.ByAccess || math.Abs(m.Storage-4) > 1e-9 || math.Abs(m.Reads-2) > 1e-9 || math.Abs(m.Monthly-2) > 1e-9 ||
+		m.Read == nil || m.Read.Ops != 2_000_000 || m.Blobs != 2 || m.Scanned == "" {
+		t.Fatalf("saving: %+v", m)
+	}
+	// Reads that would cost more than moving saves: nothing to claim.
+	saveScanOf(t, "vers", []*fakeBlob{blob("old/a", 50*gib, old)})
+	if v := measure(1); v == nil || math.Abs(v.Storage-0.5) > 1e-9 || v.Monthly >= 0.01 {
+		t.Errorf("reads outweigh it: %+v", v)
+	}
+	// With last access times, data read lately isn't counted, and what's left
+	// wasn't read: no reads to charge.
+	readLately, readLongAgo := blob("old/a", 300*gib, old), blob("old/b", 100*gib, old)
+	readLately.accessed, readLongAgo.accessed = time.Now().AddDate(0, 0, -5), time.Now().AddDate(0, 0, -150)
+	saveScanOf(t, "empty", []*fakeBlob{readLately, readLongAgo})
+	if v := measure(2); v == nil || !v.ByAccess || v.HotOld != 100*gib || v.Read != nil || math.Abs(v.Monthly-1) > 1e-9 {
+		t.Errorf("by last read: %+v", v)
 	}
 }
 
@@ -229,6 +257,7 @@ func TestUIEstate(t *testing.T) {
 	_, accts := estateSetup(t)
 	old := time.Now().AddDate(0, 0, -200)
 	saveScanOf(t, "big", []*fakeBlob{blob("old/a", 300*gib, old), blob("old/b", 100*gib, old)})
+	saveScanOf(t, "vers", []*fakeBlob{blob("old/a", 50*gib, old)})
 	f := newFake(map[string][]*fakeBlob{"c": {blob("a.bin", 1, time.Now())}})
 	u := startUI(t, f)
 	blobSrv := httptest.NewServer(newFake(map[string][]*fakeBlob{"c": {blob("old/a", 1, old)}}))
@@ -252,13 +281,13 @@ func TestUIEstate(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	tiles := u.text(".est-tiles")
-	for _, want := range []string{"Stored\n1.04 TiB", "in 3 accounts", "$20.60 / month", "Last 30 days\n+200 GiB", "+23%", "Could save\n$4.00 / month", "found in 1 scanned account · 2 not scanned"} {
+	for _, want := range []string{"Stored\n1.04 TiB", "in 3 accounts", "$20.60 / month", "Last 30 days\n+200 GiB", "+23%", "Could save\n$2.00 / month", "net of reads · 2 of 3 accounts scanned"} {
 		if !strings.Contains(tiles, want) {
 			t.Errorf("tiles lack %q:\n%s", want, tiles)
 		}
 	}
 	look := u.text(".est-look")
-	for _, want := range []string{"Savings found in 1 account", "400 GiB to move", "1 account with no lifecycle rule", "1 account keeps every old version", "1 account grew more than 10% in a month", "1 account holds no data"} {
+	for _, want := range []string{"Savings found in 1 account", "400 GiB to move", "Reads could outweigh the saving in 1 account", "$0.50 on storage", "1 account with no lifecycle rule", "1 account keeps every old version", "1 account grew more than 10% in a month", "1 account holds no data"} {
 		if !strings.Contains(look, want) {
 			t.Errorf("findings lack %q:\n%s", want, look)
 		}
@@ -273,8 +302,11 @@ func TestUIEstate(t *testing.T) {
 		t.Errorf("filtered: %v", order)
 	}
 	u.click(`[data-find="versions"]`) // again: back to every account
-	if n := u.eval(`document.querySelectorAll(".est-rows [data-scan]").length`); n != float64(2) {
-		t.Errorf("Scan offered on the two accounts never scanned: %v", n)
+	if n := u.eval(`document.querySelectorAll(".est-rows [data-scan]").length`); n != float64(1) {
+		t.Errorf("Scan offered on the account never scanned: %v", n)
+	}
+	if n := u.eval(`[...document.querySelectorAll(".est-rows td")].filter(td => td.textContent.trim() === "unclear").length`); n != float64(1) {
+		t.Errorf("unclear where reads outweigh it: %v", n)
 	}
 	// Fix…: the account opens from its saved scan, with the rule ready in the builder.
 	u.press(`.est-rows [data-fix]`)
@@ -283,5 +315,21 @@ func TestUIEstate(t *testing.T) {
 	days := u.eval(`document.querySelector('[data-d="0:cool"]').value`)
 	if name != "coolDown" || days != "90" || u.eval(`document.querySelector('#tabs [data-tab="insights"].on') !== null`) != true {
 		t.Errorf("the rule waiting: %v, %v days", name, days)
+	}
+	// The preview charges reads: last access isn't tracked here, so a month of
+	// them counts as if all came from what moves.
+	u.do(chromedp.WaitVisible(chromedp.CSS(`#lcSim tr.total`)))
+	sim := u.text("#lcSim")
+	for _, want := range []string{"−$4.00/mo", "Reads, at most\t\t\t+$2.00/mo", "In all\t\t\t−$2.00 / month", "Which data is read isn't known"} {
+		if !strings.Contains(sim, want) {
+			t.Errorf("preview lacks %q:\n%s", want, sim)
+		}
+	}
+	u.press(topDialog + ` [data-x]`)
+	card := u.text("#card-cool")
+	for _, want := range []string{"400 GiB · saves at least $2.00 / month", "Storage, Hot → Cool\t−$4.00 / month", "Reads, at most", "2,000,000 reads of 100 GiB in 30 days", "+$2.00 / month", "Last access tracking is off"} {
+		if !strings.Contains(card, want) {
+			t.Errorf("cool-down card lacks %q:\n%s", want, card)
+		}
 	}
 }

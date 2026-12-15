@@ -36,12 +36,13 @@ const (
 	recDeleted  = 1 << 0 // soft-deleted
 	recVersion  = 1 << 1 // a previous version, not the current one
 	recSnapshot = 1 << 2
+	recAccessed = 1 << 3 // a last access time follows (only where tracking is on: free elsewhere)
 )
 
 type record struct {
-	name               string // relative to the folder
-	size, mod, created int64
-	tier, btype, flags uint8
+	name                         string // relative to the folder
+	size, mod, created, accessed int64  // accessed: 0 unless last access tracking recorded a time
+	tier, btype, flags           uint8
 }
 
 func indexDir() string { return filepath.Join(os.TempDir(), "Wastegate") }
@@ -115,6 +116,10 @@ func appendRecord(buf []byte, rel string, b *blobItem) []byte {
 	buf = binary.AppendUvarint(buf, uint64(b.Size))
 	buf = binary.AppendVarint(buf, b.Modified)
 	buf = binary.AppendVarint(buf, b.Created)
+	if b.Accessed > 0 {
+		buf = append(buf, b.Tier, b.BlobType, recFlags(b)|recAccessed)
+		return binary.AppendVarint(buf, b.Accessed)
+	}
 	return append(buf, b.Tier, b.BlobType, recFlags(b))
 }
 
@@ -158,6 +163,14 @@ func (x *blobIndex) each(spans []span, buf *[]byte, fn func(r *record)) error {
 			r.size, r.mod, r.created = int64(size), mod, cr
 			r.tier, r.btype, r.flags = b[0], b[1], b[2]
 			b = b[3:]
+			r.accessed = 0
+			if r.flags&recAccessed != 0 {
+				at, k4 := binary.Varint(b)
+				if k4 <= 0 {
+					return errBadIndex
+				}
+				r.accessed, b = at, b[k4:]
+			}
 			fn(&r)
 		}
 	}

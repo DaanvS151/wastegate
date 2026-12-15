@@ -44,14 +44,25 @@ type estateRules struct {
 	Deletes        bool `json:"deletes"`        // a rule deletes current blobs
 }
 
-// estateSaving is the Insights page's cool-down saving, from the account's
-// newest complete saved scan: Hot data unchanged for 90 days or more when it was
-// scanned, priced at the Hot rate minus the Cool rate.
+// estateSaving is what moving old Hot data to Cool saves, from the account's
+// newest complete saved scan: Hot data not used for 90 days or more when it was
+// scanned. Cool stores for less but charges more per read, so the saving is net
+// of reads. Where the scan saw last access times, the data counted wasn't read in
+// those 90 days and reads aren't charged. Otherwise which data is read isn't
+// known, and the account's last 30 days of reads are charged as if every one
+// came from the moved data: the worst case, so a saving shown is one at least.
 type estateSaving struct {
-	Monthly  float64 `json:"monthly"`
-	HotOld   int64   `json:"hotOld"`
-	Scanned  string  `json:"scanned"`
-	Currency string  `json:"currency"`
+	Monthly  float64    `json:"monthly"` // net, a month; under 0.01 when reads could cost as much
+	Storage  float64    `json:"storage"` // storage saved, a month
+	Reads    float64    `json:"reads"`   // what the reads could cost in Cool, a month, at most
+	Read     *readStats `json:"read,omitempty"`
+	ReadErr  string     `json:"readErr,omitempty"` // reads couldn't be read: net unknown
+	ByAccess bool       `json:"byAccess"`          // aged by last read
+	Once     float64    `json:"once"`              // the tier changes, once (blob count estimated from the scan)
+	HotOld   int64      `json:"hotOld"`
+	Blobs    int64      `json:"blobs"` // estimated
+	Scanned  string     `json:"scanned"`
+	Currency string     `json:"currency"`
 }
 
 type estateCost struct {
@@ -78,7 +89,7 @@ func (a *app) apiEstateAccount(w http.ResponseWriter, r *http.Request) {
 	if list := savedFor(info.Name); len(list) > 0 {
 		stamp = list[0].Stamp
 	}
-	data, err := a.monitorCache().get("estate|"+currency+"|"+info.ID+"|"+stamp, monitorTTL, r.URL.Query().Get("fresh") != "", func() (any, error) {
+	data, err := a.monitorCache().get("estate2|"+currency+"|"+info.ID+"|"+stamp, monitorTTL, r.URL.Query().Get("fresh") != "", func() (any, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		return a.measureAccount(ctx, arm, info, currency), nil
@@ -187,7 +198,13 @@ func (a *app) measureAccount(ctx context.Context, arm *armClient, info *accountI
 			note("prices", err)
 		} else {
 			out.Cost = &estateCost{Monthly: monthlyListCost(pt, capa), Currency: pt.Currency}
-			out.Saving = savingFromScan(info.Name, pt, capa.Tiers[1])
+			if s := savingFromScan(info.Name, pt, capa.Tiers[1]); s != nil {
+				if !s.ByAccess && s.Storage >= 0.01 { // reads matter only where there's a saving to weigh them against
+					rd, err := a.readsOf(ctx, info)
+					s.withReads(pt, rd, err, info.HNS)
+				}
+				out.Saving = s
+			}
 		}
 	}
 	for _, m := range savedFor(info.Name) { // the newest scan of the whole account
@@ -236,14 +253,15 @@ func rulesOf(pol json.RawMessage) *estateRules {
 }
 
 // savingFromScan reads the newest complete saved scan of the whole account:
-// Hot bytes unchanged for 90 days or more then (age buckets 2 and up), moved to
-// Cool. Nil without such a scan, or where Cool has no price.
+// Hot bytes not used for 90 days or more then (age buckets 2 and up), moved to
+// Cool. Reads aren't charged yet (see withReads). Nil without such a scan, or
+// where Cool has no price.
 func savingFromScan(scope string, pt *priceTable, hotNow int64) *estateSaving {
 	for _, m := range savedFor(scope) {
 		if m.Errs > 0 {
 			continue // a scan that missed folders undercounts
 		}
-		root, _, err := loadSavedTree(scope, m.Stamp)
+		root, meta, err := loadSavedTree(scope, m.Stamp)
 		if err != nil {
 			return nil
 		}
@@ -255,10 +273,40 @@ func savingFromScan(scope string, pt *priceTable, hotNow int64) *estateSaving {
 		if rate[2] <= 0 || rate[1] <= rate[2] {
 			return nil
 		}
-		return &estateSaving{Monthly: float64(old) / (1 << 30) * (rate[1] - rate[2]), HotOld: old,
-			Scanned: m.Started.UTC().Format(time.RFC3339), Currency: pt.Currency}
+		var blobs int64
+		if t := root.total; t.tiers[1] > 0 {
+			blobs = int64(float64(old) / float64(t.tiers[1]) * float64(t.tierCount[1]))
+		}
+		storage := float64(old) / (1 << 30) * (rate[1] - rate[2])
+		return &estateSaving{Monthly: storage, Storage: storage, ByAccess: meta.Access, HotOld: old, Blobs: blobs,
+			Once: float64(blobs) / 10000 * pt.Write10k[2], Scanned: m.Started.UTC().Format(time.RFC3339), Currency: pt.Currency}
 	}
 	return nil
+}
+
+// readCost is what rd's reads would cost more if they came from tier `to`
+// instead of Hot: retrieval per GB, and the dearer read operations. Data Lake
+// bills a read operation per 4 MiB.
+func readCost(pt *priceTable, to uint8, rd *readStats, hns bool) float64 {
+	ops := float64(rd.Ops)
+	if hns {
+		ops = max(ops, float64(rd.Bytes)/(4<<20))
+	}
+	return float64(rd.Bytes)/(1<<30)*pt.Retrieval[to] + ops/10000*max(0, pt.Read10k[to]-pt.Read10k[1])
+}
+
+// withReads charges the saving with what the account's reads could cost in
+// Cool, unless the scan aged the data by last read.
+func (s *estateSaving) withReads(pt *priceTable, rd *readStats, err error, hns bool) {
+	if s.ByAccess {
+		return
+	}
+	if err != nil {
+		s.ReadErr, s.Monthly = shortErr(err), 0
+		return
+	}
+	s.Read, s.Reads = rd, readCost(pt, 2, rd, hns)
+	s.Monthly = s.Storage - s.Reads
 }
 
 // tierRates is the price per GiB-month by tier, with Hot at its banded rate
