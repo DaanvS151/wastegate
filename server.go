@@ -80,8 +80,10 @@ type connection struct {
 	Container string           `json:"container"`
 	Prefix    string           `json:"prefix"`
 	Include   string           `json:"include"`
-	Fabric    *fabricTarget    `json:"fabric,omitempty"` // a OneLake workspace or item
+	Fabric    *fabricTarget    `json:"fabric,omitempty"`  // a OneLake workspace or item
+	KeyAuth   bool             `json:"keyAuth,omitempty"` // data requests go with the account key (see keyFallback)
 	client    *blobClient
+	fallback  *keyFallback // nil unless signed in with Entra ID to an account Resource Manager knows
 }
 
 type scanRun struct {
@@ -854,6 +856,24 @@ func (a *app) connect(req connectReq) error {
 			tenant = a.foreign(conn.Info.Tenant)
 		}
 		auth = storageAuth(cred, tenant)
+		if info := conn.Info; info != nil {
+			// Whether the account takes its key is the account's answer, not the
+			// account list's: Resource Graph can lag a change by minutes.
+			kf := &keyFallback{bearer: auth, account: name, getKey: func(ctx context.Context) (string, error) {
+				arm := a.armFor(info.ID, info.Tenant)
+				if arm == nil {
+					return "", errors.New("no Resource Manager access to this account")
+				}
+				return arm.listKeys(ctx, info.ID)
+			}}
+			kf.onSwitch = func() {
+				a.mu.Lock()
+				conn.KeyAuth = true
+				a.mu.Unlock()
+				a.hub.send(map[string]any{"type": "conn"})
+			}
+			conn.fallback, auth = kf, kf
+		}
 	}
 	if conn.Info != nil {
 		conn.SKU, conn.Kind, conn.HNS = conn.Info.SKU, conn.Info.Kind, conn.Info.HNS
@@ -1024,6 +1044,11 @@ func (a *app) startScan(conn *connection) {
 		a.run = nil
 		if err != nil {
 			a.scanErr = explain(err).Error()
+			if statusOf(err) == 403 {
+				if why := conn.fallback.why(); why != nil {
+					a.scanErr = strings.TrimSuffix(a.scanErr, ".") + ". " + keyRefusal(why)
+				}
+			}
 			s.idx.close()
 		} else {
 			res.seconds = time.Since(started).Seconds()
@@ -1090,6 +1115,12 @@ func (a *app) scanAll(ctx context.Context, conn *connection, s *scanner) (*resul
 	}
 	if len(roots) > 0 {
 		s.run(ctx, roots, a.workers)
+	}
+	if n := int64(len(roots)); n > 0 && s.refusedRoots.Load() == n { // nothing could be read
+		s.mu.Lock()
+		err := s.refusal
+		s.mu.Unlock()
+		return nil, err
 	}
 	partial := false
 	if cause := context.Cause(ctx); cause != nil {

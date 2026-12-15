@@ -403,6 +403,9 @@ func protectionOf(conn *connection) *protection {
 // beginAction starts recording a change to conn's account.
 func (a *app) beginAction(conn *connection, x action) *actionRec {
 	x.Account, x.Endpoint, x.Who, x.Protect = conn.Account, conn.client.base, a.who(), protectionOf(conn)
+	if conn.fallback.usingKey() {
+		x.Who += " · with the account key"
+	}
 	return a.actions.begin(x)
 }
 

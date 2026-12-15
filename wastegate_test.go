@@ -163,6 +163,11 @@ type fakeAccount struct {
 	capacity       int64             // when set, more requests in flight than this get 503 ServerBusy
 	softDelete     bool              // deletes keep blobs and containers as soft-deleted, to be restored
 	virtualIceberg bool              // Data Lake listings show OneLake's made-up Iceberg folder beside each _delta_log
+	bearerNoData   bool              // an Entra sign-in with no data role: it may list containers (as Reader can), nothing else
+	bearerReqs     atomic.Int64      // requests that came with a bearer token
+	forbidAll      bool              // every container refuses access
+	keyOff         bool              // the account turns key access off: Shared Key requests are refused
+	keyReqs        atomic.Int64      // requests signed with the account key
 	hns            bool              // with softDelete: deletes answer a deletion ID, as Data Lake does
 	goneConts      map[string][]*fakeBlob
 	seq            int
@@ -229,8 +234,20 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.latency > 0 {
 		time.Sleep(f.latency)
 	}
-	if f.key != nil {
+	if bearer := strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "); bearer && f.bearerNoData {
+		f.bearerReqs.Add(1)
+		if !(strings.Count(strings.Trim(r.URL.Path, "/"), "/") == 0 && r.URL.Query().Get("comp") == "list") {
+			fakeError(w, 403, "AuthorizationPermissionMismatch")
+			return
+		}
+		r.Header.Del("Authorization")
+	} else if f.key != nil {
 		auth := r.Header.Get("Authorization")
+		f.keyReqs.Add(1)
+		if f.keyOff {
+			fakeError(w, 403, "KeyBasedAuthenticationNotPermitted")
+			return
+		}
 		r.Header.Del("Authorization")
 		if auth != "SharedKey "+f.key.account+":"+f.key.sign(r) {
 			fakeError(w, 403, "AuthenticationFailed")
@@ -289,7 +306,7 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if cont == f.forbidden {
+	if cont == f.forbidden || f.forbidAll {
 		fakeError(w, 403, "AuthorizationPermissionMismatch")
 		return
 	}
