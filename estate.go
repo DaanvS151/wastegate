@@ -27,6 +27,7 @@ type estateAccount struct {
 	Rules   *estateRules      `json:"rules"`
 	Cost    *estateCost       `json:"cost"`
 	Scanned string            `json:"scanned,omitempty"` // when the whole account was last scanned on this PC
+	Saving  *estateSaving     `json:"saving,omitempty"`  // from that scan: what moving old Hot data to Cool saves
 	Errors  map[string]string `json:"errors,omitempty"`  // what couldn't be read, and why
 }
 
@@ -41,6 +42,16 @@ type estateRules struct {
 	VersionCleanup bool `json:"versionCleanup"` // a rule deletes previous versions
 	Tiering        bool `json:"tiering"`        // a rule moves current blobs to a cooler tier
 	Deletes        bool `json:"deletes"`        // a rule deletes current blobs
+}
+
+// estateSaving is the Insights page's cool-down saving, from the account's
+// newest complete saved scan: Hot data unchanged for 90 days or more when it was
+// scanned, priced at the Hot rate minus the Cool rate.
+type estateSaving struct {
+	Monthly  float64 `json:"monthly"`
+	HotOld   int64   `json:"hotOld"`
+	Scanned  string  `json:"scanned"`
+	Currency string  `json:"currency"`
 }
 
 type estateCost struct {
@@ -62,7 +73,12 @@ func (a *app) apiEstateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	currency := firstNonEmpty(a.cfg.settings().Currency, "USD")
-	data, err := a.monitorCache().get("estate|"+currency+"|"+info.ID, monitorTTL, r.URL.Query().Get("fresh") != "", func() (any, error) {
+	// A new saved scan changes the saving: it's part of the key.
+	stamp := ""
+	if list := savedFor(info.Name); len(list) > 0 {
+		stamp = list[0].Stamp
+	}
+	data, err := a.monitorCache().get("estate|"+currency+"|"+info.ID+"|"+stamp, monitorTTL, r.URL.Query().Get("fresh") != "", func() (any, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		return a.measureAccount(ctx, arm, info, currency), nil
@@ -171,6 +187,7 @@ func (a *app) measureAccount(ctx context.Context, arm *armClient, info *accountI
 			note("prices", err)
 		} else {
 			out.Cost = &estateCost{Monthly: monthlyListCost(pt, capa), Currency: pt.Currency}
+			out.Saving = savingFromScan(info.Name, pt, capa.Tiers[1])
 		}
 	}
 	for _, m := range savedFor(info.Name) { // the newest scan of the whole account
@@ -218,12 +235,38 @@ func rulesOf(pol json.RawMessage) *estateRules {
 	return r
 }
 
-// monthlyListCost prices what Azure Monitor counts, as the Insights page does:
-// Hot by its price bands, page blobs on their own meter, the rest by tier.
-func monthlyListCost(pt *priceTable, c *monitorCapacity) float64 {
+// savingFromScan reads the newest complete saved scan of the whole account:
+// Hot bytes unchanged for 90 days or more then (age buckets 2 and up), moved to
+// Cool. Nil without such a scan, or where Cool has no price.
+func savingFromScan(scope string, pt *priceTable, hotNow int64) *estateSaving {
+	for _, m := range savedFor(scope) {
+		if m.Errs > 0 {
+			continue // a scan that missed folders undercounts
+		}
+		root, _, err := loadSavedTree(scope, m.Stamp)
+		if err != nil {
+			return nil
+		}
+		var old int64
+		for _, b := range root.total.hot[2:] {
+			old += b
+		}
+		rate := tierRates(pt, hotNow)
+		if rate[2] <= 0 || rate[1] <= rate[2] {
+			return nil
+		}
+		return &estateSaving{Monthly: float64(old) / (1 << 30) * (rate[1] - rate[2]), HotOld: old,
+			Scanned: m.Started.UTC().Format(time.RFC3339), Currency: pt.Currency}
+	}
+	return nil
+}
+
+// tierRates is the price per GiB-month by tier, with Hot at its banded rate
+// for hotBytes, as the Insights page prices it.
+func tierRates(pt *priceTable, hotBytes int64) [nTiers]float64 {
 	const gib = 1 << 30
 	rate := pt.PerGB
-	if hotGB := float64(c.Tiers[1]) / gib; len(pt.HotBands) > 1 && hotGB > 0 {
+	if hotGB := float64(hotBytes) / gib; len(pt.HotBands) > 1 && hotGB > 0 {
 		cost := 0.0
 		for i, b := range pt.HotBands {
 			next := 1e18
@@ -234,9 +277,15 @@ func monthlyListCost(pt *priceTable, c *monitorCapacity) float64 {
 		}
 		rate[1] = cost / hotGB
 	}
-	if len(rate) > 5 {
-		rate[5] = rate[0]
-	}
+	rate[5] = rate[0]
+	return rate
+}
+
+// monthlyListCost prices what Azure Monitor counts, as the Insights page does:
+// Hot by its price bands, page blobs on their own meter, the rest by tier.
+func monthlyListCost(pt *priceTable, c *monitorCapacity) float64 {
+	const gib = 1 << 30
+	rate := tierRates(pt, c.Tiers[1])
 	total := 0.0
 	for t, b := range c.Tiers {
 		if t != 0 {

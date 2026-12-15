@@ -649,3 +649,5 @@ table.mini th { color: var(--ink2); font-weight: 600; }
 .est-rows th.num, .est-rows td.num { text-align: right; white-space: nowrap; padding-left: 18px; }
 .est-rows td { padding-top: 8px; padding-bottom: 8px; }
 @media (max-width: 860px) { .est-tiles { grid-template-columns: 1fr 1fr; } }
+.est-rows .est-act { margin-left: 8px; height: 24px; padding: 0 9px; font-size: 12px; vertical-align: middle; }
+.act-result .callout { margin: 0; }

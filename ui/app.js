@@ -580,6 +580,7 @@ const blobKind = a => a.kind !== "FileStorage";
 function loadEstate(fresh) {
   if (!S.accounts) return; // the account list comes first: renderAccList calls back here
   const e = S.est || (S.est = { data: new Map(), queue: [], busy: 0, fresh: false, filter: "", all: false });
+  if (!e.acts || fresh) { e.acts = true; api("/api/actions").then(r => { S.acts = r.actions || []; drawEstateSoon(); }, () => {}); }
   if (fresh) { e.data.clear(); e.queue = []; e.fresh = true; }
   for (const a of S.accounts) if (blobKind(a) && !e.data.has(a.id) && !e.queue.includes(a.id)) e.queue.push(a.id);
   pumpEstate();
@@ -599,6 +600,8 @@ const drawEstateSoon = debounce(() => { if (S.pickSrc === "estate") renderEstate
 function estateFindings(rows) {
   const big = r => r.m.bytes >= 2 ** 30;
   const out = [
+    { key: "savings", rows: rows.filter(r => r.save >= 0.01 && !r.fixed),
+      say: (n, one) => `Savings found in ${n}`, why: "Hot data unchanged for 90 days or more when last scanned: a lifecycle rule can move it to Cool. Fix… opens the rule, ready to preview." },
     { key: "norules", rows: rows.filter(r => r.m.rules && r.m.rules.count === 0 && big(r)),
       say: (n, one) => `${n} with no lifecycle rule`, why: "Nothing moves to a cooler tier or gets deleted automatically." },
     { key: "versions", rows: rows.filter(r => r.m.svc && r.m.svc.versioning && r.m.rules && !r.m.rules.versionCleanup),
@@ -622,43 +625,55 @@ function renderEstate() {
     if (!m) continue;
     if (m.failed || (m.errors && m.errors.capacity)) { failed.push(a); continue; }
     const grow = m.growth ? m.growth.to - m.growth.from : 0;
-    rows.push({ a, m, grow, cost: m.cost ? m.cost.monthly : -1 });
+    // A rule or tier change applied since the scan: the saving may be under way.
+    const since = m.saving ? Date.parse(m.saving.scanned) : Infinity;
+    const fixed = (S.acts || []).find(x => x.accountId && x.accountId.toLowerCase() === a.id.toLowerCase() && ["lifecycle", "tier"].includes(x.kind) && !x.undoneBy && x.status === "done" && Date.parse(x.started) > since);
+    rows.push({ a, m, grow, cost: m.cost ? m.cost.monthly : -1, save: m.saving ? m.saving.monthly : -1, fixed });
   }
   const done = rows.length + failed.length, total = accts.length, cur = (rows.find(r => r.m.cost) || {}).m?.cost?.currency || "USD";
   const sum = f => rows.reduce((s, r) => s + f(r), 0);
-  const bytes = sum(r => r.m.bytes), cost = sum(r => Math.max(0, r.cost)), hot = sum(r => r.m.tiers[1] || 0);
+  const bytes = sum(r => r.m.bytes), cost = sum(r => Math.max(0, r.cost));
+  const scanned = rows.filter(r => r.m.saving), save = rows.filter(r => !r.fixed).reduce((s, r) => s + Math.max(0, r.save), 0);
   const withGrowth = rows.filter(r => r.m.growth), grow = withGrowth.reduce((s, r) => s + r.grow, 0), from = withGrowth.reduce((s, r) => s + r.m.growth.from, 0);
   const dirs = new Set(accts.map(a => a.tenant).filter(Boolean)).size;
   const tile = (label, val, note) => `<div class="fact"><small>${label}</small><b>${val}</b><small>${note}</small></div>`;
   const findings = estateFindings(rows), f = findings.find(x => x.key === e.filter);
-  const list = (f ? f.rows : rows).slice().sort((x, y) => (y.cost - x.cost) || (y.m.bytes - x.m.bytes));
+  const list = (f ? f.rows : rows).slice().sort(f && f.key === "savings" ? (x, y) => y.save - x.save : (x, y) => (y.cost - x.cost) || (y.m.bytes - x.m.bytes));
+  const saveCell = r => r.fixed ? `<span class="faint" title="${esc(r.fixed.title)}">${r.fixed.kind === "lifecycle" ? "rule" : "tiers"} changed ${esc(ago(Date.parse(r.fixed.started) / 1000))}</span>`
+    : r.save >= 0.01 ? `${money(r.save, r.m.saving.currency)} <button class="btn sm est-act" data-fix="${esc(r.a.id)}" title="Opens ${esc(r.a.name)} with a rule moving Hot data unchanged for 90 days to Cool, previewed on every blob, to apply or not">Fix…</button>`
+    : r.m.saving ? `<span class="faint">—</span>` : `<button class="btn ghost sm est-act" data-scan="${esc(r.a.id)}" title="Scan ${esc(r.a.name)} to find what can be saved">Scan</button>`;
   const shown = e.all ? list : list.slice(0, EST_SHOW);
   const where = a => [a.subscriptionName || a.subscription, dirs > 1 ? dirName(a.tenant) : ""].filter(Boolean).join(" · ");
   box.innerHTML = `<div class="est">
     <div class="facts est-tiles">
       ${tile("Stored", fmtBytes(bytes), `in ${fmtInt(rows.length)} account${rows.length === 1 ? "" : "s"}${dirs > 1 ? ` · ${fmtInt(dirs)} directories` : ""}`)}
       ${tile("List price", cost ? `${money(cost, cur)} <span class="est-unit">/ month</span>` : "—", "storage only, at list prices")}
+      ${tile("Could save", scanned.length ? `${money(save, cur)} <span class="est-unit">/ month</span>` : "—", scanned.length ? `found in ${fmtInt(scanned.length)} scanned account${scanned.length === 1 ? "" : "s"} · ${fmtInt(rows.length - scanned.length)} not scanned` : "scan an account to find savings")}
       ${tile("Last 30 days", withGrowth.length ? fmtDelta(grow) : "—", withGrowth.length && from > 0 ? `${grow >= 0 ? "+" : "−"}${fmtPct(Math.abs(grow) / from * 100)}` : "not known yet")}
-      ${tile("In Hot", bytes ? fmtPct(hot / bytes * 100) : "—", "of what's stored")}
     </div>
     <p class="faint est-note">${done < total ? `<span class="spinner"></span> Measured ${fmtInt(done)} of ${fmtInt(total)} accounts · ` : ""}From Azure Monitor (updated about daily) and each account's settings, no scans. Blob storage only, hidden data included.${failed.length ? ` ${fmtInt(failed.length)} account${failed.length === 1 ? "" : "s"} couldn't be measured.` : ""} <button class="btn ghost sm" id="estRefresh">${ic("refresh")}Refresh</button></p>
     ${findings.length ? `<div class="est-look"><h3>Where to look first</h3>${findings.map(x => {
       const b = x.rows.reduce((s, r) => s + r.m.bytes, 0), c = x.rows.reduce((s, r) => s + Math.max(0, r.cost), 0), n = x.rows.length;
-      return `<button type="button" class="est-find${e.filter === x.key ? " on" : ""}" data-find="${x.key}"><span><b>${x.say(`${fmtInt(n)} account${n === 1 ? "" : "s"}`, n === 1)}</b><small>${x.why}</small></span><span class="est-fig">${x.key === "growing" ? fmtDelta(x.rows.reduce((s, r) => s + r.grow, 0)) : x.key === "empty" ? "" : `${fmtBytes(b)}${c ? `<small>${money(c, cur)} / month</small>` : ""}`}</span></button>`;
+      return `<button type="button" class="est-find${e.filter === x.key ? " on" : ""}" data-find="${x.key}"><span><b>${x.say(`${fmtInt(n)} account${n === 1 ? "" : "s"}`, n === 1)}</b><small>${x.why}</small></span><span class="est-fig">${x.key === "savings" ? `${money(x.rows.reduce((s, r) => s + r.save, 0), cur)} / month<small>${fmtBytes(x.rows.reduce((s, r) => s + r.m.saving.hotOld, 0))} to move</small>` : x.key === "growing" ? fmtDelta(x.rows.reduce((s, r) => s + r.grow, 0)) : x.key === "empty" ? "" : `${fmtBytes(b)}${c ? `<small>${money(c, cur)} / month</small>` : ""}`}</span></button>`;
     }).join("")}</div>` : ""}
     <div class="est-table">
       <div class="est-thead"><h3>${f ? esc(f.say(`${fmtInt(f.rows.length)} account${f.rows.length === 1 ? "" : "s"}`, f.rows.length === 1)) : "Accounts by monthly price"}</h3>${f ? `<button class="btn ghost sm" id="estClear">${ic("x")}Show all accounts</button>` : ""}</div>
-      ${shown.length ? `<table class="mini est-rows"><thead><tr><th>Account</th><th class="num">Stored</th><th class="num">List price / month</th><th class="num">Last 30 days</th><th class="num">In Hot</th></tr></thead><tbody>
+      ${shown.length ? `<table class="mini est-rows"><thead><tr><th>Account</th><th class="num">Stored</th><th class="num">List price / month</th><th class="num">Could save</th><th class="num">Last 30 days</th></tr></thead><tbody>
         ${shown.map(r => `<tr data-open="${esc(r.a.id)}" title="Open ${esc(r.a.name)}"><td><b>${esc(r.a.name)}</b><small>${esc(where(r.a))}</small></td>
           <td class="num">${fmtBytes(r.m.bytes)}</td><td class="num">${r.cost >= 0 ? money(r.cost, r.m.cost.currency) : "—"}</td>
-          <td class="num${r.m.growth && !r.grow ? " faint" : ""}">${r.m.growth ? fmtDelta(r.grow) || "0 B" : "—"}</td><td class="num">${r.m.bytes ? fmtPct((r.m.tiers[1] || 0) / r.m.bytes * 100) : "—"}</td></tr>`).join("")}
+          <td class="num">${saveCell(r)}</td><td class="num${r.m.growth && !r.grow ? " faint" : ""}">${r.m.growth ? fmtDelta(r.grow) || "0 B" : "—"}</td></tr>`).join("")}
       </tbody></table>${list.length > shown.length ? `<button class="btn sm" id="estAll">Show all ${fmtInt(list.length)}</button>` : ""}` : `<p class="faint">${done ? "Nothing to show." : "Measuring…"}</p>`}
     </div></div>`;
   $$("[data-find]", box).forEach(b => (b.onclick = () => { S.est.filter = S.est.filter === b.dataset.find ? "" : b.dataset.find; S.est.all = false; renderEstate(); }));
   if ($("#estClear")) $("#estClear").onclick = () => { S.est.filter = ""; renderEstate(); };
   if ($("#estAll")) $("#estAll").onclick = () => { S.est.all = true; renderEstate(); };
   $("#estRefresh").onclick = () => loadEstate(true);
-  $$("[data-open]", box).forEach(tr => (tr.onclick = () => { const a = byId.get(tr.dataset.open); if (a) startScan({ account: a.name, id: a.id, saved: true }); }));
+  $$("[data-open]", box).forEach(tr => (tr.onclick = e => {
+    const a = byId.get(tr.dataset.open);
+    if (!a) return;
+    if (e.target.closest("[data-fix]")) S.pendingFix = { id: a.id, days: 90 };
+    startScan({ account: a.name, id: a.id, saved: !e.target.closest("[data-scan]") });
+  }));
 }
 
 // applySrc shows what belongs to the source picked: its toolbar and search hint.
@@ -980,7 +995,17 @@ async function loadTree() {
   try {
     const d = await fetch("/api/tree", { cache: "no-store" }).then(r => { if (!r.ok) throw new Error("no tree"); return r.json(); });
     setData(d);
+    runPendingFix();
   } catch (e) { console.warn(e); }
+}
+// runPendingFix finishes the Overview's Fix…: once the account is open, the
+// cool-down rule waits in the builder, previewed on every blob, to apply or not.
+function runPendingFix() {
+  const f = S.pendingFix, id = S.conn && S.conn.info && S.conn.info.id;
+  if (!f || !id || id.toLowerCase() !== f.id.toLowerCase()) return;
+  S.pendingFix = null;
+  setTab("insights");
+  lifecycleBuilder("cool", [], { cool: f.days });
 }
 function setData(d) {
   const keep = S.root ? { open: new Set(), focus: S.focus && keyOf(S.focus), sel: S.sel && !S.sel.ref ? keyOf(S.sel) : null } : null;
@@ -3589,12 +3614,27 @@ async function historyDialog(id) {
       ["Protection then", protectText(a.protect)],
       ["Undo", a.undoneBy ? "Undone" : u.ok ? u.label + (u.until ? ` (until ${fmtDate(Date.parse(u.until) / 1000)})` : "") : u.why]])}
       ${a.message ? `<p class="muted" style="margin:0">${esc(a.message)}</p>` : ""}
+      ${a.baseline ? `<div class="act-result" id="actResult"><span class="spinner"></span> Comparing with Azure Monitor…</div>` : ""}
       ${a.logError ? `<div class="callout warn">${ic("alert")}<span>Not every change could be written down: ${esc(a.logError)}</span></div>` : ""}
       ${ch.length ? `<div class="hist-changes"><table class="mini"><tr><th>What</th><th class="num">Size</th><th></th></tr>${ch.map(row).join("")}</table></div>${a.changes > ch.length ? `<p class="faint" style="margin:0">The first ${fmtInt(ch.length)} of ${fmtInt(a.changes)}: the CSV has them all.</p>` : ""}` : `<p class="faint" style="margin:0">No changes were made.</p>`}`,
     actions: [{ label: "Download CSV", id: "hCsv" }, { label: "Close" }, ...(u.ok && !a.undoneBy ? [{ label: "Undo…", kind: "primary", value: true }] : [])],
-    onOpen: bd => { $("#hCsv", bd).onclick = e => { e.preventDefault(); download("/api/actions/changes?format=csv&id=" + encodeURIComponent(a.id)); }; },
+    onOpen: bd => {
+      $("#hCsv", bd).onclick = e => { e.preventDefault(); download("/api/actions/changes?format=csv&id=" + encodeURIComponent(a.id)); };
+      if (a.baseline) api("/api/actions/result?id=" + encodeURIComponent(a.id)).then(r => { const el = $("#actResult", bd); if (el) el.innerHTML = resultHTML(r); }, e => { const el = $("#actResult", bd); if (el) el.textContent = e.message; });
+    },
   });
   if (ok) undoDialog(a);
+}
+// resultHTML says what a change did, from the account's figures just before it
+// and Azure Monitor's latest: list price and bytes by tier.
+function resultHTML(r) {
+  if (r.none) return "";
+  if (r.error) return `<p class="faint" style="margin:0">What it did can't be read now: ${esc(r.error)}</p>`;
+  const b = r.before, n = r.now, d = n.monthly - b.monthly;
+  const when = t => (t ? fmtDate(Date.parse(t) / 1000) : "?");
+  if (r.pending) return `<p class="muted" style="margin:0">${ic("clock")} Azure Monitor hasn't published a figure since this (it does about daily, and lifecycle rules act within a day or two). Look again tomorrow.</p>`;
+  const tiers = [1, 2, 3, 4, 0].map(t => [t, n.tiers[t] - b.tiers[t]]).filter(([, x]) => Math.abs(x) >= 2 ** 20).map(([t, x]) => `${TIERS[t] || "No tier"} ${fmtDelta(x)}`).join(" · ");
+  return `<div class="callout ${d < 0 ? "ok" : ""}">${ic(d < 0 ? "check" : "info")}<span><b>${d < 0 ? `${money(-d, n.currency)} / month less` : d > 0 ? `${money(d, n.currency)} / month more` : "No change in price"}</b> at list prices: ${money(b.monthly, b.currency)} → ${money(n.monthly, n.currency)}, from Azure Monitor's figures of ${esc(when(b.at))} and ${esc(when(n.at))}.${tiers ? ` ${esc(tiers)}.` : ""} This is the whole account, so anything else added or removed meanwhile counts too.</span></div>`;
 }
 async function undoDialog(a) {
   if (!a) return;

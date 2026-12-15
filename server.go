@@ -137,6 +137,7 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("GET /api/about", a.apiAbout)
 	mux.HandleFunc("GET /api/actions", a.apiActions)
 	mux.HandleFunc("GET /api/actions/changes", a.apiActionChanges)
+	mux.HandleFunc("GET /api/actions/result", a.apiActionResult)
 	mux.HandleFunc("POST /api/actions/undo", a.writeGuard(a.apiActionUndo))
 	mux.HandleFunc("GET /api/events", a.hub.serve)
 	mux.HandleFunc("POST /api/signin", a.apiSignin)

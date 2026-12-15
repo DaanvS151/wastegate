@@ -332,42 +332,11 @@ func savedFor(scope string) []savedMeta {
 // temporary file the app can add to; otherwise the saved index is opened
 // read-only (for comparisons).
 func loadSaved(scope, stamp string, withIndex bool) (*result, error) {
+	root, m, err := loadSavedTree(scope, stamp)
+	if err != nil {
+		return nil, err
+	}
 	base := filepath.Join(scansDir(), scopeDir(scope), stamp)
-	data, err := os.ReadFile(base + ".json")
-	if err != nil {
-		return nil, err
-	}
-	var m savedMeta
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, err
-	}
-	f, err := os.Open(base + ".tree.gz")
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	zr, err := gzip.NewReader(f)
-	if err != nil {
-		return nil, err
-	}
-	tr := &treader2{r: bufio.NewReaderSize(zr, 1<<20)}
-	cont, prefix := tr.s(), tr.s()
-	root := tr.node(nil)
-	if tr.err != nil {
-		return nil, fmt.Errorf("saved scan is damaged: %w", tr.err)
-	}
-	root.cont, root.prefix = cont, prefix
-	if root.kind == kindFolder { // a folder scope: children's prefixes follow the root's
-		var fix func(n *node)
-		fix = func(n *node) {
-			for _, d := range n.dirs {
-				d.cont, d.prefix = n.cont, n.prefix+d.name+"/"
-				fix(d)
-			}
-		}
-		fix(root)
-	}
-	finalize(root)
 	// The index goes to a temporary file the app can read anywhere in (and add
 	// to, for an opened scan). withIndex is kept for callers' clarity: either
 	// way the saved copy stays as it is.
@@ -405,6 +374,48 @@ func loadSaved(scope, stamp string, withIndex bool) (*result, error) {
 		dups: m.Dups, dupTotals: m.DupTotals, idx: ix, moved: m.Moved, noVersions: m.NoVersions,
 		dirEntries: m.DirEntries, throttles: m.Throttles, savedStamp: m.Stamp, fromDisk: true,
 	}, nil
+}
+
+// loadSavedTree reads a saved scan's tree and totals, without its blob index:
+// enough for its figures (the Overview's savings), and quick.
+func loadSavedTree(scope, stamp string) (*node, savedMeta, error) {
+	var m savedMeta
+	base := filepath.Join(scansDir(), scopeDir(scope), stamp)
+	data, err := os.ReadFile(base + ".json")
+	if err != nil {
+		return nil, m, err
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, m, err
+	}
+	f, err := os.Open(base + ".tree.gz")
+	if err != nil {
+		return nil, m, err
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, m, err
+	}
+	tr := &treader2{r: bufio.NewReaderSize(zr, 1<<20)}
+	cont, prefix := tr.s(), tr.s()
+	root := tr.node(nil)
+	if tr.err != nil {
+		return nil, m, fmt.Errorf("saved scan is damaged: %w", tr.err)
+	}
+	root.cont, root.prefix = cont, prefix
+	if root.kind == kindFolder { // a folder scope: children's prefixes follow the root's
+		var fix func(n *node)
+		fix = func(n *node) {
+			for _, d := range n.dirs {
+				d.cont, d.prefix = n.cont, n.prefix+d.name+"/"
+				fix(d)
+			}
+		}
+		fix(root)
+	}
+	finalize(root)
+	return root, m, nil
 }
 
 // forgetSaved deletes the saved scans of a scope, or all of them.
