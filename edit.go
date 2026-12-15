@@ -133,6 +133,7 @@ type editResult struct {
 	ETag     string `json:"etag"`
 	Size     int64  `json:"size"`
 	Snapshot string `json:"snapshot,omitempty"`
+	Version  string `json:"-"` // with versioning on: the version the overwritten content stays as
 	Conflict bool   `json:"conflict,omitempty"`
 	Modified string `json:"modified,omitempty"`
 	ACL      string `json:"acl,omitempty"` // Data Lake: "kept", "restored", or what went wrong
@@ -147,8 +148,8 @@ func (a *app) apiEditSave(w http.ResponseWriter, r *http.Request) {
 	a.mu.RLock()
 	conn := a.conn
 	a.mu.RUnlock()
-	if conn == nil {
-		fail(w, 400, errors.New("connect first"))
+	if err := writable(conn); err != nil {
+		fail(w, 403, err)
 		return
 	}
 	res, err := saveText(r.Context(), conn.client, conn.HNS, req)
@@ -158,7 +159,11 @@ func (a *app) apiEditSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if !res.Conflict {
 		size := res.Size
-		a.jobs.start("edit", "Saved "+path.Base(req.Path), 1, size, func(ctx context.Context, j *job) error {
+		soft := !conn.HNS && conn.Svc != nil && conn.Svc.SoftDelete && res.Version == "" && res.Snapshot == ""
+		rec := a.beginAction(conn, action{Kind: "edit", Title: "Edit " + path.Base(req.Path),
+			Items: []opItem{{Cont: req.Cont, Path: req.Path, Kind: "file", Size: size}}, Kept: res.Version != "" || res.Snapshot != "" || soft})
+		rec.record(change{Cont: req.Cont, Name: req.Path, Size: size, ETag: res.ETag, Version: res.Version, Snapshot: res.Snapshot, SoftKept: soft})
+		a.jobs.startWith("edit", "Saved "+path.Base(req.Path), 1, size, rec, func(ctx context.Context, j *job) error {
 			j.add(1, size)
 			if res.ACL != "" && res.ACL != "kept" && res.ACL != "restored" {
 				j.Message = res.ACL
@@ -209,7 +214,10 @@ func saveText(ctx context.Context, c *blobClient, hns bool, req editSave) (*edit
 			return nil, fmt.Errorf("couldn't read the file's access control, so it couldn't be kept: %w", err)
 		}
 	}
-	res := &editResult{Size: int64(len(body))}
+	res := &editResult{Size: int64(len(body)), Version: h.Get("x-ms-version-id")}
+	if req.Snapshot && hns {
+		return nil, errors.New("Data Lake accounts can't keep snapshots, so nothing was saved")
+	}
 	if req.Snapshot {
 		if res.Snapshot, err = c.snapshotBlob(ctx, req.Cont, req.Path, req.ETag); err != nil {
 			return nil, fmt.Errorf("couldn't keep a snapshot first, so nothing was saved: %w", err)

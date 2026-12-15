@@ -63,7 +63,12 @@ type job struct {
 	cancel     context.CancelFunc
 	last       time.Time
 	hub        *hub
+	act        *actionRec    // the change's entry in the action log, if it changes Azure
+	ended      chan struct{} // closed when the job has ended
 }
+
+// wait blocks until the job has ended.
+func (j *job) wait() { <-j.ended }
 
 func (j *job) snapshot() map[string]any {
 	j.mu.Lock()
@@ -72,6 +77,7 @@ func (j *job) snapshot() map[string]any {
 		"id": j.ID, "kind": j.Kind, "title": j.Title, "status": j.Status, "done": j.Done, "total": j.Total,
 		"bytes": j.Bytes, "totalBytes": j.TotalBytes, "failed": j.Failed, "skipped": j.Skipped,
 		"errors": j.Errors, "message": j.Message, "dest": j.Dest, "started": j.Started, "ended": j.Ended,
+		"action": j.act.id(),
 	}
 }
 
@@ -123,17 +129,24 @@ type jobManager struct {
 }
 
 func (m *jobManager) start(kind, title string, total, totalBytes int64, fn func(ctx context.Context, j *job) error) *job {
+	return m.startWith(kind, title, total, totalBytes, nil, fn)
+}
+
+// startWith runs a job that changes Azure, recorded in the action log as act:
+// when the job ends, so does the action, with the job's counts.
+func (m *jobManager) startWith(kind, title string, total, totalBytes int64, act *actionRec, fn func(ctx context.Context, j *job) error) *job {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.mu.Lock()
 	m.seq++
 	j := &job{ID: strconv.Itoa(m.seq), Kind: kind, Title: title, Status: "running", Total: total, TotalBytes: totalBytes,
-		Started: time.Now(), cancel: cancel, hub: m.hub, Errors: []string{}}
+		Started: time.Now(), cancel: cancel, hub: m.hub, Errors: []string{}, act: act, ended: make(chan struct{})}
 	m.jobs = append(m.jobs, j)
 	m.mu.Unlock()
 	j.emit(true)
 	go func() {
 		defer cancel()
 		err := fn(ctx, j)
+		logErr := j.act.logError()
 		j.mu.Lock()
 		j.Ended = time.Now()
 		switch {
@@ -150,8 +163,16 @@ func (m *jobManager) start(kind, title string, total, totalBytes int64, fn func(
 		default:
 			j.Status = "done"
 		}
+		if logErr != "" && j.Message == "" {
+			j.Message = "Not everything could be written to the action log: " + logErr
+		}
 		j.mu.Unlock()
+		j.act.finish(j)
+		close(j.ended)
 		j.emit(true)
+		if j.act != nil {
+			j.hub.send(map[string]any{"type": "actions"})
+		}
 	}()
 	return j
 }
@@ -257,7 +278,9 @@ func (a *app) apiJobStart(w http.ResponseWriter, r *http.Request) {
 	var j *job
 	switch req.Kind {
 	case "delete":
-		j = a.jobs.start("delete", "Delete "+what, total, bytes, func(ctx context.Context, j *job) error { return a.runDelete(ctx, j, conn, req.Items) })
+		title := "Delete " + what
+		rec := a.beginAction(conn, action{Kind: "delete", Title: title, Items: req.Items})
+		j = a.jobs.startWith("delete", title, total, bytes, rec, func(ctx context.Context, j *job) error { return a.runDelete(ctx, j, conn, req.Items, rec) })
 	case "tier":
 		t := strings.ToLower(req.Tier)
 		if t != "" {
@@ -267,8 +290,11 @@ func (a *app) apiJobStart(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, fmt.Errorf("unknown tier %q", req.Tier))
 			return
 		}
-		j = a.jobs.start("tier", "Move "+what+" to "+t, total, bytes, func(ctx context.Context, j *job) error {
-			return a.runTier(ctx, j, conn, req.Items, t, req.Priority, req.TierOpts)
+		title := "Move " + what + " to " + t
+		opts := req.TierOpts
+		rec := a.beginAction(conn, action{Kind: "tier", Title: title, Items: req.Items, Tier: t, TierOpts: &opts})
+		j = a.jobs.startWith("tier", title, total, bytes, rec, func(ctx context.Context, j *job) error {
+			return a.runTier(ctx, j, conn, req.Items, t, req.Priority, req.TierOpts, rec)
 		})
 	case "download":
 		dest, err := downloadDir(req.Dest, conn.Account)
@@ -448,7 +474,7 @@ func (a *app) rescan(ctx context.Context, cont, p string, shallow bool) error {
 
 // ---------- delete ----------
 
-func (a *app) runDelete(ctx context.Context, j *job, conn *connection, items []opItem) error {
+func (a *app) runDelete(ctx context.Context, j *job, conn *connection, items []opItem, rec *actionRec) error {
 	c := conn.client
 	p := newPool(32)
 	var ch treeChange
@@ -463,15 +489,18 @@ func (a *app) runDelete(ctx context.Context, j *job, conn *connection, items []o
 				j.failOne(it.Cont, err)
 				continue
 			}
+			rec.record(change{Cont: it.Cont, Kind: "container", Size: it.Size})
 			j.add(max(it.Count, 1), it.Size)
 			ch.remove = append(ch.remove, opItem{Cont: it.Cont, Kind: "container"})
 		case "folder":
 			if conn.HNS {
-				if err := c.deleteDir(ctx, it.Cont, it.Path); err != nil {
+				did, err := c.deleteDir(ctx, it.Cont, it.Path)
+				if err != nil {
 					j.failOne(it.Path, err)
 					ch.deep = append(ch.deep, it)
 					continue
 				}
+				rec.record(change{Cont: it.Cont, Name: it.Path, Kind: "dir", Size: it.Size, DeletionID: did})
 				j.add(max(it.Count, 1), it.Size)
 				ch.remove = append(ch.remove, it)
 				continue
@@ -484,10 +513,14 @@ func (a *app) runDelete(ctx context.Context, j *job, conn *connection, items []o
 							continue
 						}
 						p.Go(ctx, func() {
-							if err := c.deleteBlob(ctx, it.Cont, b.Name); err != nil {
+							did, gone, err := c.deleteBlobID(ctx, it.Cont, b.Name, "")
+							if err != nil {
 								failed.Add(1)
 								j.failOne(b.Name, err)
 								return
+							}
+							if gone {
+								rec.record(change{Cont: it.Cont, Name: b.Name, Size: b.Size, DeletionID: did})
 							}
 							j.add(1, b.Size)
 						})
@@ -505,9 +538,13 @@ func (a *app) runDelete(ctx context.Context, j *job, conn *connection, items []o
 			mu.Unlock()
 		default: // file
 			p.Go(ctx, func() {
-				if err := c.deleteBlob(ctx, it.Cont, it.Path); err != nil {
+				did, gone, err := c.deleteBlobID(ctx, it.Cont, it.Path, "")
+				if err != nil {
 					j.failOne(it.Path, err)
 					return
+				}
+				if gone {
+					rec.record(change{Cont: it.Cont, Name: it.Path, Size: it.Size, DeletionID: did})
 				}
 				j.add(1, it.Size)
 			})
@@ -553,7 +590,7 @@ func (o tierOpts) allows(from, target uint8, mod, now int64) bool {
 	return true
 }
 
-func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opItem, tier, priority string, opts tierOpts) error {
+func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opItem, tier, priority string, opts tierOpts, rec *actionRec) error {
 	c := conn.client
 	target := tierCode(tier)
 	p := newPool(32)
@@ -575,6 +612,11 @@ func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opI
 				j.failOne(name, err)
 				return
 			}
+			fromName := ""
+			if from < uint8(len(tierNames)) {
+				fromName = tierNames[from]
+			}
+			rec.record(change{Cont: cont, Name: name, Size: size, From: fromName, To: tier})
 			j.add(1, size)
 		})
 	}
@@ -586,12 +628,24 @@ func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opI
 			a.mu.RLock()
 			var from, btype uint8 = 255, blockBlob
 			var mod int64
+			known := false
 			if a.res != nil {
 				if n, fi := find(a.res.root, it.Cont, it.Path); n != nil && fi >= 0 {
-					from, btype, mod = n.files[fi].tier, n.files[fi].btype, n.files[fi].mod
+					from, btype, mod, known = n.files[fi].tier, n.files[fi].btype, n.files[fi].mod, true
 				}
 			}
 			a.mu.RUnlock()
+			if !known { // not in the tree (yet): ask Azure, so the rules and undo know where it was
+				if h, err := c.blobProps(ctx, it.Cont, it.Path); err == nil {
+					from = tierCode(h.Get("x-ms-access-tier"))
+					if t := h.Get("x-ms-blob-type"); t != "" && t != "BlockBlob" {
+						btype = 0
+					}
+					if t, err := http.ParseTime(h.Get("Last-Modified")); err == nil {
+						mod = t.Unix()
+					}
+				}
+			}
 			set(it.Cont, it.Path, it.Size, from, btype, mod)
 			ch.shallow = append(ch.shallow, parentOf(it))
 			continue

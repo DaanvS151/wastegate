@@ -295,6 +295,12 @@ func simulateLifecycle(root *node, ix *blobIndex, rules []lcRule, measured bool,
 // ---------- the account's policy ----------
 
 func (a *armClient) lifecyclePolicy(ctx context.Context, id string) (json.RawMessage, error) {
+	pol, _, err := a.lifecyclePolicyState(ctx, id)
+	return pol, err
+}
+
+// lifecyclePolicyState reads the account's lifecycle policy and whether it has one.
+func (a *armClient) lifecyclePolicyState(ctx context.Context, id string) (json.RawMessage, bool, error) {
 	var r struct {
 		Properties struct {
 			Policy json.RawMessage `json:"policy"`
@@ -302,24 +308,40 @@ func (a *armClient) lifecyclePolicy(ctx context.Context, id string) (json.RawMes
 	}
 	err := a.call(ctx, http.MethodGet, armBase+id+"/managementPolicies/default?api-version=2023-05-01", nil, &r)
 	if err != nil && statusOf(err) == 404 {
-		return json.RawMessage(`{"rules":[]}`), nil
+		return json.RawMessage(`{"rules":[]}`), false, nil
 	}
-	return r.Properties.Policy, err
+	return r.Properties.Policy, err == nil, err
+}
+
+// putLifecycle writes the account's whole lifecycle policy.
+func (a *armClient) putLifecycle(ctx context.Context, id string, policy json.RawMessage) error {
+	body := map[string]any{"properties": map[string]any{"policy": policy}}
+	return a.call(ctx, http.MethodPut, armBase+id+"/managementPolicies/default?api-version=2023-05-01", body, nil)
+}
+
+// deleteLifecycle removes the account's lifecycle policy.
+func (a *armClient) deleteLifecycle(ctx context.Context, id string) error {
+	err := a.call(ctx, http.MethodDelete, armBase+id+"/managementPolicies/default?api-version=2023-05-01", nil, nil)
+	if statusOf(err) == 404 {
+		return nil
+	}
+	return err
 }
 
 // applyLifecycle adds rules to the account's policy, keeping the rules it has;
-// a rule with the same name is replaced.
-func (a *armClient) applyLifecycle(ctx context.Context, id string, rules []lcRule) (json.RawMessage, error) {
-	cur, err := a.lifecyclePolicy(ctx, id)
+// a rule with the same name is replaced. It returns the policy written, and the
+// one before it (and whether there was one), so it can be put back.
+func (a *armClient) applyLifecycle(ctx context.Context, id string, rules []lcRule) (after, before json.RawMessage, existed bool, err error) {
+	cur, existed, err := a.lifecyclePolicyState(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, false, err
 	}
 	var pol struct {
 		Rules []map[string]any `json:"rules"`
 	}
 	if len(cur) > 0 {
 		if err := json.Unmarshal(cur, &pol); err != nil {
-			return nil, err
+			return nil, nil, false, err
 		}
 	}
 	add := lcPolicy(rules)
@@ -341,9 +363,9 @@ func (a *armClient) applyLifecycle(ctx context.Context, id string, rules []lcRul
 		} `json:"properties"`
 	}
 	if err := a.call(ctx, http.MethodPut, armBase+id+"/managementPolicies/default?api-version=2023-05-01", body, &out); err != nil {
-		return nil, err
+		return nil, nil, false, err
 	}
-	return out.Properties.Policy, nil
+	return out.Properties.Policy, cur, existed, nil
 }
 
 // ---------- API ----------
@@ -419,12 +441,19 @@ func (a *app) apiLifecycleApply(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	pol, err := arm.applyLifecycle(ctx, conn.Info.ID, req.Rules)
+	pol, before, existed, err := arm.applyLifecycle(ctx, conn.Info.ID, req.Rules)
 	if err != nil {
 		fail(w, 502, explain(err))
 		return
 	}
-	a.jobs.start("lifecycle", fmt.Sprintf("Lifecycle rules applied to %s", conn.Account), 1, 0, func(ctx context.Context, j *job) error {
+	names := make([]string, 0, len(req.Rules))
+	for _, rule := range req.Rules {
+		names = append(names, rule.Name)
+	}
+	title := fmt.Sprintf("Lifecycle rules applied to %s: %s", conn.Account, strings.Join(names, ", "))
+	rec := a.beginAction(conn, action{Kind: "lifecycle", Title: title})
+	rec.record(change{Cont: conn.Account, Kind: "policy", Policy: before, After: pol, NoPolicy: !existed})
+	a.jobs.startWith("lifecycle", title, 1, 0, rec, func(ctx context.Context, j *job) error {
 		j.add(1, 0)
 		return nil
 	})

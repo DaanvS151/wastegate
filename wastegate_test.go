@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,6 +54,7 @@ type fakeBlob struct {
 	data              []byte // fixed content; otherwise content() makes it up
 	etag              int    // bumped on every write
 	snapshots         int    // snapshots taken
+	did               string // deletion ID, when soft-deleted in a Data Lake fake
 }
 
 // listDFS answers a non-recursive Data Lake path listing: the folder's files
@@ -72,10 +74,25 @@ func (f *fakeAccount) listDFS(w http.ResponseWriter, cont string, q url.Values) 
 		IsDirectory   string `json:"isDirectory,omitempty"`
 		ContentLength string `json:"contentLength"`
 		LastModified  string `json:"lastModified"`
-		CreationTime  string `json:"creationTime"`
+		CreationTime  string `json:"creationTime,omitempty"`
+		Owner         string `json:"owner,omitempty"`
 	}
 	var all []entry
 	seen := map[string]bool{}
+	hasLog := func(dir string) bool { // a Delta table folder
+		for _, b := range blobs {
+			if strings.HasPrefix(b.name, dir+"_delta_log/") {
+				return true
+			}
+		}
+		return false
+	}
+	if f.virtualIceberg && strings.HasSuffix(prefix, "/metadata/") && hasLog(strings.TrimSuffix(prefix, "metadata/")) {
+		// inside OneLake's made-up Iceberg folder: files no other listing shows
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"paths": []entry{{Name: prefix + "v1.metadata.json", ContentLength: "777", LastModified: time.Now().UTC().Format(http.TimeFormat)}}})
+		return
+	}
 	for _, b := range blobs {
 		if b.deleted || b.snapshot != "" || (b.version != "" && !b.current) || !strings.HasPrefix(b.name, prefix) {
 			continue
@@ -85,12 +102,16 @@ func (f *fakeAccount) listDFS(w http.ResponseWriter, cont string, q url.Values) 
 			d := prefix + rest[:i]
 			if !seen[d] {
 				seen[d] = true
-				all = append(all, entry{Name: d, IsDirectory: "true", ContentLength: "0", LastModified: b.mod.UTC().Format(http.TimeFormat)})
+				all = append(all, entry{Name: d, IsDirectory: "true", ContentLength: "0", LastModified: b.mod.UTC().Format(http.TimeFormat),
+					CreationTime: strconv.FormatInt(b.created.UnixNano()/100+116444736000000000, 10), Owner: "$superuser"})
 			}
 			continue
 		}
 		ft := b.created.UnixNano()/100 + 116444736000000000
 		all = append(all, entry{Name: b.name, ContentLength: strconv.FormatInt(b.size, 10), LastModified: b.mod.UTC().Format(http.TimeFormat), CreationTime: strconv.FormatInt(ft, 10)})
+	}
+	if f.virtualIceberg && hasLog(prefix) { // OneLake adds it after the files, without creation time or owner
+		all = append(all, entry{Name: prefix + "metadata", IsDirectory: "true", LastModified: time.Now().UTC().Format(http.TimeFormat)})
 	}
 	start, _ := strconv.Atoi(q.Get("continuation"))
 	n, _ := strconv.Atoi(q.Get("maxResults"))
@@ -126,22 +147,44 @@ func content(name string, size int64) []byte {
 // delimiter, paging), properties, tags, block lists, downloads with ranges,
 // deletes, tier changes, containers and account details.
 type fakeAccount struct {
-	mu         sync.Mutex
-	conts      map[string][]*fakeBlob // each sorted by name
-	latency    time.Duration
-	failPrefix string // listing exactly this prefix fails with 409
-	forbidden  string // this container answers 403
-	cutPrefix  string // the first listing of this prefix drops the connection mid-body
-	cut        atomic.Bool
-	key        *sharedKeyPolicy  // when set, requests must carry a valid Shared Key signature
-	maxPage    int               // when set, list pages hold at most this many items
-	staged     map[string][]byte // uploaded blocks not committed yet: container/name/blockid
-	noVersions bool              // listing versions fails, as in Data Lake accounts
-	flaky      atomic.Int64      // this many list requests fail with 503 first
-	hangOnce   atomic.Bool       // the first list request after this is set never answers in time
-	capacity   int64             // when set, more requests in flight than this get 503 ServerBusy
+	mu             sync.Mutex
+	conts          map[string][]*fakeBlob // each sorted by name
+	latency        time.Duration
+	failPrefix     string // listing exactly this prefix fails with 409
+	forbidden      string // this container answers 403
+	cutPrefix      string // the first listing of this prefix drops the connection mid-body
+	cut            atomic.Bool
+	key            *sharedKeyPolicy  // when set, requests must carry a valid Shared Key signature
+	maxPage        int               // when set, list pages hold at most this many items
+	staged         map[string][]byte // uploaded blocks not committed yet: container/name/blockid
+	noVersions     bool              // listing versions fails, as in Data Lake accounts
+	flaky          atomic.Int64      // this many list requests fail with 503 first
+	hangOnce       atomic.Bool       // the first list request after this is set never answers in time
+	capacity       int64             // when set, more requests in flight than this get 503 ServerBusy
+	softDelete     bool              // deletes keep blobs and containers as soft-deleted, to be restored
+	virtualIceberg bool              // Data Lake listings show OneLake's made-up Iceberg folder beside each _delta_log
+	hns            bool              // with softDelete: deletes answer a deletion ID, as Data Lake does
+	goneConts      map[string][]*fakeBlob
+	seq            int
 
 	reqs, inflight, maxInflight atomic.Int64
+}
+
+// findLive returns the blob a plain request means: not soft-deleted, not a
+// snapshot, not a previous version.
+func (f *fakeAccount) findLive(cont, name string) (int, *fakeBlob) {
+	list := f.conts[cont]
+	for i := sort.Search(len(list), func(i int) bool { return list[i].name >= name }); i < len(list) && list[i].name == name; i++ {
+		if b := list[i]; !b.deleted && b.snapshot == "" && (b.version == "" || b.current) {
+			return i, b
+		}
+	}
+	return -1, nil
+}
+
+func (f *fakeAccount) insert(cont string, b *fakeBlob) {
+	f.conts[cont] = append(f.conts[cont], b)
+	sort.SliceStable(f.conts[cont], func(i, j int) bool { return f.conts[cont][i].name < f.conts[cont][j].name })
 }
 
 func newFake(blobs map[string][]*fakeBlob) *fakeAccount {
@@ -227,12 +270,18 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for _, n := range names {
 				fmt.Fprintf(&sb, `<Container><Name>%s</Name><Properties><Etag>0x1</Etag></Properties></Container>`, xmlText(n))
 			}
+			if strings.Contains(q.Get("include"), "deleted") {
+				for n := range f.goneConts {
+					fmt.Fprintf(&sb, `<Container><Name>%s</Name><Deleted>true</Deleted><Version>v-%s</Version><Properties><DeletedTime>%s</DeletedTime></Properties></Container>`,
+						xmlText(n), xmlText(n), time.Now().UTC().Format(http.TimeFormat))
+				}
+			}
 			sb.WriteString(`</Containers><NextMarker/></EnumerationResults>`)
 			w.Write([]byte(sb.String()))
 		case q.Get("restype") == "account":
 			w.Header().Set("x-ms-sku-name", "Standard_LRS")
 			w.Header().Set("x-ms-account-kind", "StorageV2")
-			w.Header().Set("x-ms-is-hns-enabled", "false")
+			w.Header().Set("x-ms-is-hns-enabled", strconv.FormatBool(f.hns))
 		case q.Get("restype") == "service":
 			w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?><StorageServiceProperties><DeleteRetentionPolicy><Enabled>true</Enabled><Days>7</Days></DeleteRetentionPolicy></StorageServiceProperties>`))
 		default:
@@ -242,6 +291,20 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if cont == f.forbidden {
 		fakeError(w, 403, "AuthorizationPermissionMismatch")
+		return
+	}
+	if name == "" && r.Method == http.MethodPut && q.Get("comp") == "undelete" { // Restore Container
+		gone, ok := f.goneConts[r.Header.Get("x-ms-deleted-container-name")]
+		switch {
+		case !ok || r.Header.Get("x-ms-deleted-container-version") != "v-"+cont:
+			fakeError(w, 404, "ContainerNotFound")
+		case f.conts[cont] != nil:
+			fakeError(w, 409, "ContainerAlreadyExists")
+		default:
+			f.conts[cont] = gone
+			delete(f.goneConts, cont)
+			w.WriteHeader(201)
+		}
 		return
 	}
 	blobs, ok := f.conts[cont]
@@ -254,6 +317,12 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case q.Get("comp") == "list":
 			f.list(w, cont, blobs, q)
 		case r.Method == http.MethodDelete:
+			if f.softDelete {
+				if f.goneConts == nil {
+					f.goneConts = map[string][]*fakeBlob{}
+				}
+				f.goneConts[cont] = blobs
+			}
 			delete(f.conts, cont)
 			w.WriteHeader(202)
 		default:
@@ -264,7 +333,37 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	i, b := f.find(cont, name)
+	if f.softDelete {
+		i, b = f.findLive(cont, name)
+	}
+	if snap := q.Get("snapshot"); snap != "" { // a snapshot, read as it was
+		i, b = -1, nil
+		for _, x := range f.conts[cont] {
+			if x.name == name && x.snapshot == snap {
+				b = x
+			}
+		}
+	}
 	etagOf := func(b *fakeBlob) string { return fmt.Sprintf(`"0x8DE%d"`, b.etag+1) }
+	if r.Method == http.MethodPut && q.Get("comp") == "undelete" { // Undelete Blob, or a Data Lake path by its deletion ID
+		src := r.Header.Get("x-ms-undelete-source")
+		_, did, _ := strings.Cut(src, "?deletionid=")
+		found := false
+		for _, x := range f.conts[cont] {
+			if !x.deleted {
+				continue
+			}
+			if did != "" && x.did == did || did == "" && x.name == name {
+				x.deleted, x.did, found = false, "", true
+			}
+		}
+		if !found && b == nil {
+			fakeError(w, 404, "BlobNotFound")
+			return
+		}
+		w.WriteHeader(200)
+		return
+	}
 	if r.Method == http.MethodPut && q.Get("comp") == "block" { // Put Block
 		data, _ := io.ReadAll(r.Body)
 		if m := r.Header.Get("Content-MD5"); m != "" {
@@ -364,13 +463,41 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		b.snapshots++
-		w.Header().Set("x-ms-snapshot", "2026-12-12T10:00:00.0000000Z")
+		f.seq++
+		ts := fmt.Sprintf("2026-12-12T10:00:%02d.0000000Z", f.seq%60)
+		data := b.data
+		if data == nil {
+			data = content(b.name, b.size)
+		}
+		snap := *b
+		snap.snapshot, snap.data, snap.snapshots = ts, slices.Clone(data), 0
+		f.insert(cont, &snap)
+		w.Header().Set("x-ms-snapshot", ts)
 		w.WriteHeader(201)
 		return
 	}
 	switch {
 	case r.Method == http.MethodDelete:
-		f.conts[cont] = append(blobs[:i:i], blobs[i+1:]...)
+		if m := r.Header.Get("If-Match"); m != "" && m != etagOf(b) {
+			fakeError(w, 412, "ConditionNotMet")
+			return
+		}
+		if !f.softDelete {
+			f.conts[cont] = append(blobs[:i:i], blobs[i+1:]...)
+			w.WriteHeader(202)
+			return
+		}
+		b.deleted = true
+		if f.hns {
+			f.seq++
+			b.did = fmt.Sprintf("1344%d", f.seq)
+			w.Header().Set("x-ms-deletion-id", b.did)
+		}
+		for _, x := range f.conts[cont] { // its snapshots go with it
+			if x.name == name && x.snapshot != "" {
+				x.deleted = true
+			}
+		}
 		w.WriteHeader(202)
 	case r.Method == http.MethodPut && q.Get("comp") == "tier":
 		b.tier = r.Header.Get("x-ms-access-tier")
@@ -448,6 +575,10 @@ func (f *fakeAccount) list(w http.ResponseWriter, cont string, blobs []*fakeBlob
 		max = f.maxPage
 	}
 	inc := q.Get("include")
+	onlyDeleted := q.Get("showonly") == "deleted"
+	if onlyDeleted {
+		inc += ",deleted"
+	}
 	if f.noVersions && strings.Contains(inc, "versions") {
 		fakeError(w, 400, "InvalidQueryParameterValue")
 		return
@@ -470,7 +601,7 @@ func (f *fakeAccount) list(w http.ResponseWriter, cont string, blobs []*fakeBlob
 	for ; i < len(blobs) && strings.HasPrefix(blobs[i].name, prefix) && n < max; i++ {
 		b := blobs[i]
 		if (b.snapshot != "" && !strings.Contains(inc, "snapshots")) || (b.version != "" && !b.current && !strings.Contains(inc, "versions")) ||
-			(b.deleted && !strings.Contains(inc, "deleted")) {
+			(b.deleted && !strings.Contains(inc, "deleted")) || (onlyDeleted && !b.deleted) {
 			continue
 		}
 		rest := b.name[len(prefix):]
@@ -494,6 +625,9 @@ func (f *fakeAccount) list(w http.ResponseWriter, cont string, blobs []*fakeBlob
 		head := ""
 		if b.deleted {
 			head += "<Deleted>true</Deleted>"
+			if b.did != "" {
+				head += "<DeletionId>" + b.did + "</DeletionId>"
+			}
 		}
 		if b.snapshot != "" {
 			head += "<Snapshot>" + b.snapshot + "</Snapshot>"
@@ -1603,8 +1737,12 @@ func TestLifecycleApply(t *testing.T) {
 	defer func(b string, tr policy.Transporter) { armBase, armTransport = b, tr }(armBase, armTransport)
 	armBase, armTransport = arm.URL, arm.Client()
 	a := newARM(&fakeCred{})
-	if _, err := a.applyLifecycle(context.Background(), "/subscriptions/s/resourceGroups/g/providers/Microsoft.Storage/storageAccounts/x", []lcRule{{Name: "versions", Versions: 7}}); err != nil {
+	_, before, existed, err := a.applyLifecycle(context.Background(), "/subscriptions/s/resourceGroups/g/providers/Microsoft.Storage/storageAccounts/x", []lcRule{{Name: "versions", Versions: 7}})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !existed || !strings.Contains(string(before), `"keep-me"`) || !strings.Contains(string(before), `"daysAfterModificationGreaterThan":999`) {
+		t.Errorf("the policy before, kept for undo: existed %v, %s", existed, before)
 	}
 	var body struct {
 		Properties struct {
@@ -1744,6 +1882,7 @@ func TestOneLake(t *testing.T) {
 	}
 	f := newFake(map[string][]*fakeBlob{"Sales WS": blobs})
 	f.maxPage = 4 // DFS continuation tokens are followed
+	f.virtualIceberg = true
 	lake := httptest.NewServer(f)
 	defer lake.Close()
 
@@ -1989,13 +2128,22 @@ func TestSchemaDrift(t *testing.T) {
 // TestMain keeps every test's saved scans in a temporary folder, never in the
 // user's own app-data folder.
 func TestMain(m *testing.M) {
+	// Tests never write into the real app data: saved scans and the action log
+	// go to folders of their own.
 	dir, err := os.MkdirTemp("", "wastegate-scans-")
 	if err == nil {
 		os.Setenv("WASTEGATE_SCANS_DIR", dir)
 	}
+	adir, err := os.MkdirTemp("", "wastegate-actions-")
+	if err == nil {
+		os.Setenv("WASTEGATE_ACTIONS_DIR", adir)
+	}
 	code := m.Run()
 	if dir != "" {
 		os.RemoveAll(dir)
+	}
+	if adir != "" {
+		os.RemoveAll(adir)
 	}
 	os.Exit(code)
 }

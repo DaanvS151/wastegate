@@ -72,6 +72,8 @@ const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = se
 
 // ============================================================ icons (24px stroke)
 const ICONS = {
+  undo: "M9 14 4 9l5-5|M4 9h10.5a5.5 5.5 0 0 1 0 11H11",
+  pen: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z",
   folder: "M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.2h7.5A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z",
   file: "M14 3H7.5A2.5 2.5 0 0 0 5 5.5v13A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V8z|M14 3v5h5",
   box: "M3.5 7.5 12 3.5l8.5 4v9L12 20.5l-8.5-4z|M3.5 7.5 12 11.5l8.5-4|M12 11.5v9",
@@ -218,6 +220,7 @@ function onEvent(m) {
     case "tree": reloadTree(); break;
     case "saved": if (S.meta) { S.meta.saved = true; if (S.tab === "insights") renderInsights(); } break;
     case "job": onJob(m); break;
+    case "actions": if (S.tab === "activity") loadHistory(); break;
   }
 }
 
@@ -1872,7 +1875,7 @@ function deleteDialog(items) {
   const word = items.length === 1 ? (items[0].kind === "container" ? items[0].cont : items[0].path.split("/").pop()) : "delete";
   let protect;
   if (!svc) protect = `<div class="callout warn">${ic("alert")}<span>Wastegate can't tell whether soft delete is on for this account. Assume this can't be undone.</span></div>`;
-  else if (svc.softDelete) protect = `<div class="callout ok">${ic("shield")}<span>Blob soft delete is on: deleted blobs can be restored for ${svc.softDeleteDays} days, and are billed until then.${items.some(i => i.kind === "container") ? (svc.containerSoftDelete ? ` Containers for ${svc.containerSoftDeleteDays} days.` : " Container soft delete is off: deleted containers can't be restored.") : ""}</span></div>`;
+  else if (svc.softDelete) protect = `<div class="callout ok">${ic("shield")}<span>Blob soft delete is on: deleted blobs can be restored for ${svc.softDeleteDays} days, and are billed until then.${items.some(i => i.kind === "container") ? (svc.containerSoftDelete ? ` Containers for ${svc.containerSoftDeleteDays} days.` : " Container soft delete is off: deleted containers can't be restored.") : ""} Undo it from Activity, under History.</span></div>`;
   else protect = `<div class="callout warn">${ic("alert")}<span>Soft delete is off for this account: this can't be undone.</span></div>`;
   const ver = svc && svc.versioning ? `<div class="callout">${ic("info")}<span>Versioning is on: the current versions become previous versions, which are kept and billed until a lifecycle rule or you delete them.</span></div>` : "";
   const hns = S.conn && S.conn.hns && items.some(i => i.kind === "folder") ? `<p class="muted" style="margin:0">Data Lake folders are deleted with one recursive request.</p>` : "";
@@ -2243,9 +2246,11 @@ function csvEditor(box, text, delim, onChange) {
 // reviewAndSave shows what will change and what happens to the current content, then saves.
 async function reviewAndSave(st, doc, out, summary) {
   const svc = (S.conn && S.conn.svc) || {}, hns = S.conn && S.conn.hns;
-  const keep = svc.versioning ? `<div class="callout">${ic("info")}<span>Versioning is on: the current content stays as a previous version, billed until it is deleted.</span></div>`
-    : svc.softDelete ? `<div class="callout">${ic("info")}<span>Soft delete is on: Azure keeps the current content as a soft-deleted snapshot for ${svc.softDeleteDays} days, billed until then.</span></div>`
-    : `<label class="check"><input type="checkbox" id="dSnap" checked>Keep a snapshot of the current content first (billed until you delete it)</label>`;
+  // Data Lake keeps no copy of what a write overwrites, soft delete or not, and takes no snapshots.
+  const keep = hns ? `<div class="callout warn">${ic("alert")}<span>Data Lake accounts keep no copy of what a save overwrites${svc.softDelete ? " (soft delete covers deletes only)" : ""}: the current content is gone once you save, and the save can't be undone.</span></div>`
+    : svc.versioning ? `<div class="callout">${ic("info")}<span>Versioning is on: the current content stays as a previous version, billed until it is deleted. Undo in Activity puts it back.</span></div>`
+    : svc.softDelete ? `<div class="callout">${ic("info")}<span>Soft delete is on: Azure keeps the current content as a soft-deleted snapshot for ${svc.softDeleteDays} days, billed until then. Undo in Activity puts it back.</span></div>`
+    : `<label class="check"><input type="checkbox" id="dSnap" checked>Keep a snapshot of the current content first, so the save can be undone (billed until you delete it)</label>`;
   const ok = await dialog({
     title: "Save " + st.name, wide: true,
     body: `${summary}${keep}
@@ -2318,11 +2323,13 @@ async function uploadDialog(t, files) {
 }
 function svcKeepsOld() {
   const svc = (S.conn && S.conn.svc) || {};
+  if (S.conn && S.conn.hns) return "Their current content is gone for good: Data Lake accounts keep no copy of what's overwritten.";
   return svc.versioning ? "Their current content stays as previous versions, billed until deleted." : svc.softDelete ? `Their current content is kept as soft-deleted snapshots for ${svc.softDeleteDays} days.` : "Their current content is gone for good: there's no versioning or soft delete on this account.";
 }
 function runUploads(t, files, tier, replace, skipped) {
   const total = files.reduce((a, f) => a + f.file.size, 0);
   const st = { done: 0, bytes: 0, failed: 0, errors: [], live: new Map(), xhrs: new Set(), stopped: false };
+  const batch = Date.now().toString(36) + Math.random().toString(36).slice(2, 8); // one entry in the action log
   const bd = document.createElement("div");
   bd.className = "upl";
   bd.innerHTML = `<div class="upl-head"><b>Uploading to ${esc((t.cont + "/" + t.path).replace(/\/$/, ""))}</b><button class="btn ghost sm" id="uplStop">Stop</button></div><div class="prog"><i style="width:0"></i></div><div class="upl-text muted"></div><div class="upl-list"></div>`;
@@ -2337,7 +2344,7 @@ function runUploads(t, files, tier, replace, skipped) {
   const one = f => new Promise(resolve => {
     const x = new XMLHttpRequest(), path = t.path + f.rel, v = { rel: f.rel, size: f.file.size, sent: 0 };
     st.live.set(path, v); st.xhrs.add(x);
-    x.open("POST", `/api/upload?cont=${encodeURIComponent(t.cont)}&path=${encodeURIComponent(path)}&tier=${encodeURIComponent(tier)}&replace=${replace ? 1 : 0}`);
+    x.open("POST", `/api/upload?cont=${encodeURIComponent(t.cont)}&path=${encodeURIComponent(path)}&tier=${encodeURIComponent(tier)}&replace=${replace ? 1 : 0}&batch=${batch}`);
     x.setRequestHeader("Content-Type", "application/octet-stream");
     x.upload.onprogress = e => { v.sent = e.loaded; draw(); };
     const fin = err => { st.live.delete(path); st.xhrs.delete(x); if (err) { st.failed++; if (st.errors.length < 20) st.errors.push(f.rel + ": " + err); } else { st.done++; st.bytes += f.file.size; } draw(); resolve(); };
@@ -2350,7 +2357,7 @@ function runUploads(t, files, tier, replace, skipped) {
     const queue = files.slice(), workers = Array.from({ length: Math.min(3, queue.length) }, async () => { while (queue.length && !st.stopped) await one(queue.shift()); });
     await Promise.all(workers);
     draw();
-    try { await api("/api/upload/done", { cont: t.cont, folder: t.path, files: st.done, bytes: st.bytes, failed: st.failed + (st.stopped ? queue.length : 0), skipped, errors: st.errors }); } catch { }
+    try { await api("/api/upload/done", { batch, cont: t.cont, folder: t.path, files: st.done, bytes: st.bytes, failed: st.failed + (st.stopped ? queue.length : 0), skipped, errors: st.errors }); } catch { }
     bd.querySelector("#uplStop").textContent = "Close";
     bd.querySelector("#uplStop").onclick = () => bd.remove();
     toast(st.failed ? `${fmtInt(st.done)} uploaded, ${fmtInt(st.failed)} failed: see Activity` : `Uploaded ${fmtInt(st.done)} ${st.done === 1 ? "file" : "files"}${skipped ? `, skipped ${fmtInt(skipped)}` : ""}`, st.failed ? "alert" : "check", "Activity", () => setTab("activity"));
@@ -3103,7 +3110,7 @@ function deltaCard(tag) {
     <div class="drun">${!LIVE ? "" : run ? `<span class="spinner"></span><span>Reading logs: ${fmtInt(run.done)} of ${fmtInt(run.total)}</span><button class="btn ghost sm" id="deltaStop">Stop</button>`
       : tot.read < ts.length ? `<button class="btn sm" id="deltaReadAll">${ic("layers")}Read ${tot.read ? "the other " + fmtInt(ts.length - tot.read) : "all " + fmtInt(ts.length)} logs</button><span class="faint">Finds what VACUUM can remove and files that are missing. A few small reads per table.</span>` : ""}
       ${tot.read ? `<span>${fmtInt(tot.read)} read: <b>${fmtBytes(tot.now)}</b> VACUUM can remove now${tot.later ? `, ${fmtBytes(tot.later)} more after retention` : ""}${tot.leftoverN ? ` · ${tot.leftover ? fmtBytes(tot.leftover) + " in " : ""}${fmtInt(tot.leftoverN)} ${tot.leftoverN === 1 ? "folder" : "folders"} with an empty log` : ""}${tot.missing ? ` · <span class="pill bad">${fmtInt(tot.missing)} files missing</span>` : ""}</span>` : ""}</div>
-    <div class="tscroll"><table class="recon dtab"><thead><tr><th>Table</th><th class="num">Data</th><th class="num">Data files</th><th class="num">Small</th><th>Partitioned by</th><th class="num">Version</th><th class="num">Last commit</th><th class="num">Log</th><th class="num">In use</th><th class="num">VACUUM frees</th><th></th></tr></thead><tbody>
+    <div class="tscroll"><table class="recon dtab"><thead><tr><th>Table</th><th class="num" title="Everything in the table's folder but its log: data files, deletion vectors and the engine's own small files">Size</th><th class="num">Data files</th><th class="num">Small</th><th>Partitioned by</th><th class="num">Version</th><th class="num">Last commit</th><th class="num">Log</th><th class="num">In use</th><th class="num">VACUUM frees</th><th></th></tr></thead><tbody>
     ${rows.map((t, i) => `<tr><td>${link(t)}</td><td class="num" title="${exact(t.bytes)}">${fmtBytes(t.bytes)}</td>
       <td class="num" title="Average ${fmtBytes(t.dataFiles ? t.dataBytes / t.dataFiles : 0)}">${fmtInt(t.dataFiles)}</td>
       <td class="num" title="${fmtInt(t.smallFiles)} files under 32 MiB, ${fmtBytes(t.smallBytes)}">${t.dataFiles ? fmtPct(pct(t.smallFiles, t.dataFiles)) : "—"}</td>
@@ -3233,7 +3240,7 @@ function renderInsights() {
   let cost;
   const hg = hiddenGap(), billedBytes = hg ? hg.mon.bytes : r.s;
   if (pr) cost = `<div class="lead">${money(monthlyCost(r.tb) + (hg ? hiddenCost(hg) : 0), cur)}<span class="muted" style="font-size:14px;font-weight:500"> / month</span></div>
-      <p>List price for ${fmtBytes(billedBytes)} ${hg ? "as Azure Monitor counts it, hidden data included," : "stored"} in ${esc(pr.region)} (${esc(pr.redundancy)}, ${esc(pr.product)}). Excludes transactions and data transfer.</p>
+      <p>List price for ${fmtBytes(billedBytes)} ${hg ? "as Azure Monitor counts it, hidden data included," : "stored"} in ${esc(pr.region)} (${esc([pr.redundancy, pr.product].filter(Boolean).join(", "))}). Excludes transactions and data transfer.</p>
       ${[1, 2, 3, 4, 0].filter(t => r.tb[t] > 0).map(t => `<div class="hbar"><span title="${t === 0 ? (pr.pageGB > 0 ? `Page blobs at the page blob rate (${unitPrice(pr.pageGB, cur)} per GiB / month), as many as Azure Monitor counts; other blobs without a tier at the Hot rate` : "Blobs without a tier (such as page blobs) are priced at the Hot rate") : ""}">${TIERS[t]}${t === 0 ? "*" : ""}</span><span class="track"><i style="width:${pct(r.tb[t], billedBytes)}%;background:${tierBg(t)}"></i></span><span class="v">${money(tierCost(t, r.tb[t], rt), cur)}</span></div>`).join("")}
       ${hg ? `<div class="hbar"><span title="Billed but not in listings, priced at the scanned data's average rate">Hidden</span><span class="track"><i style="width:${pct(hg.gap, billedBytes)}%;background:var(--warning)"></i></span><span class="v">${money(hiddenCost(hg), cur)}</span></div>` : ""}`;
   else if (S.prices && S.prices.needRegion || S.prices && S.prices.error) cost = `<p>${S.prices.error ? esc(S.prices.error) : "Pick the account's region to estimate costs."}</p><select class="input" id="prRegion" style="width:auto"><option value="">Region…</option>${(S.prices.regions || []).map(x => `<option>${esc(x)}</option>`).join("")}</select>`;
@@ -3273,7 +3280,9 @@ function renderInsights() {
   const finds = [];
   if (h && h.measured && h.gap > 0) finds.push({ id: "hidden", icon: "alert", usd: rt ? hiddenCost(h) : 0, bytes: h.gap, title: `${fmtBytes(h.gap)} of hidden data`, sub: hiddenParts(h), val: rt ? approx(hiddenCost(h)) : "", note: "billed now" });
   else if (h && !h.measured) finds.push({ id: "hidden", icon: "alert", usd: rt ? hiddenCost(h) : 0, bytes: h.gap, title: `${fmtBytes(h.gap)} billed but not in listings`, sub: "Most likely " + hiddenCauses().slice(0, 2).join(" or ") + ". Not measured yet.", val: rt ? approx(hiddenCost(h)) : "", note: "billed now" });
-  if (hotOld > 0) finds.push({ id: "cool", icon: "layers", usd: save, bytes: hotOld, title: `${fmtBytes(hotOld)} of Hot data unchanged for ${ageLabel}`, sub: `Moving it to ${TIERS[target]} lowers its storage cost`, val: rt ? approx(save) : "", note: "could save" });
+  // OneLake: Wastegate only reads it, tiers aren't set here, and its files carry no MD5.
+  const oneLake = !!(S.conn && S.conn.fabric);
+  if (hotOld > 0 && !oneLake) finds.push({ id: "cool", icon: "layers", usd: save, bytes: hotOld, title: `${fmtBytes(hotOld)} of Hot data unchanged for ${ageLabel}`, sub: `Moving it to ${TIERS[target]} lowers its storage cost`, val: rt ? approx(save) : "", note: "could save" });
   if (wasted > 0) finds.push({ id: "dups", icon: "dup", usd: rt ? (wasted / 2 ** 30) * avg : 0, bytes: wasted, title: `${fmtBytes(wasted)} in duplicate copies`, sub: `${fmtInt(dupGroups)} groups of identical blobs`, val: rt ? approx((wasted / 2 ** 30) * avg) : "", note: "could save" });
   // What the account is billed for, by group: the big non-storage lines are findings too.
   const lmc = S.costs && S.costs.lastMonth;
@@ -3295,14 +3304,15 @@ function renderInsights() {
       <p>Based on last-modified dates${svc && svc.lastAccessTracking ? "" : " (last read isn't tracked)"}. Reads from cooler tiers cost more, and minimum storage days apply.${LIVE && S.conn && S.conn.info ? ` <button class="btn sm" data-lc="cool">${ic("layers")}Make it a rule…</button>` : ""}</p>
       ${picks.length ? `<div class="minilist">${picks.map(([n, b], i) => `<div data-cp="${i}">${ic("folder")}<span class="tx">${esc(full(ref(n)))}</span><span class="muted">${fmtBytes(b)}</span>${WR() ? `<button class="btn sm" data-cpt="${i}">Change tier</button>` : ""}</div>`).join("")}</div>` : `<p class="faint">Nothing in Hot is that old.</p>`}
     </div>`,
-    dups: `<div class="card" id="card-dups"><h3>${ic("dup")}Duplicates${tag("measured")}</h3>
+    dups: oneLake ? `<div class="card" id="card-dups"><h3>${ic("dup")}Duplicates${tag("not measured")}</h3><p>OneLake files carry no Content-MD5, so identical files can't be found from a listing.</p></div>`
+      : `<div class="card" id="card-dups"><h3>${ic("dup")}Duplicates${tag("measured")}</h3>
       ${dups.length ? `<div class="lead">${fmtBytes(wasted)}<span class="muted" style="font-size:14px;font-weight:500"> in extra copies</span></div><p>${fmtInt(dupGroups)} groups of identical blobs (same size and Content-MD5, 1 MiB and up)${dupGroups > dups.length ? `; the largest ${fmtInt(dups.length)} are listed` : ""}. Blobs uploaded in blocks often have no MD5, so this can miss some.${m.dupsStale ? " Changed since the scan: scan again to refresh." : ""}${svc && svc.versioning ? " Versioning is on: a deleted copy becomes a previous version and stays billed until that's deleted too." : svc && svc.softDelete ? ` Soft delete keeps a deleted copy, billed, for ${svc.softDeleteDays} days before the saving starts.` : ""}</p>
         <div class="minilist">${dups.slice(0, 8).map((g, i) => `<div data-dup="${i}">${ic("dup")}<span class="tx">${esc(g.paths[0])}</span><span class="muted">${g.count}× ${fmtBytes(g.size)}</span></div>`).join("")}</div>`
       : `<p>No identical blobs of 1 MiB or more found (by Content-MD5).</p>`}</div>`,
     health: health ? `<div class="card" id="card-health"><h3>${ic("shield")}Account health${tag("Azure settings")}</h3><div class="checks">${health}</div></div>` : "",
   };
   const order = finds.map(f => f.id);
-  for (const id of ["cool", "dups", "health", "hidden"]) if (!order.includes(id)) order.push(id); // the reconciliation shows even with nothing hidden
+  for (const id of ["cool", "dups", "health", "hidden"]) if (!order.includes(id) && !(id === "cool" && oneLake)) order.push(id); // the reconciliation shows even with nothing hidden
   v.innerHTML = `<div class="cards">
     ${finds.length ? `<div class="card wide findings"><h3>${ic("sparkle")}Top findings<span class="muted" style="font-weight:400;font-size:12.5px">${rt ? "ranked by monthly cost" : "ranked by size"}</span></h3><div class="frows">${findRows}</div></div>` : ""}
     ${billedCard(tag)}
@@ -3384,24 +3394,111 @@ function renderJobCount() {
   const n = (S.st.jobs || []).filter(j => j.status === "running").length;
   el.textContent = n ? `${n} running` : "";
 }
+const JOB_ICONS = { delete: "trash", tier: "layers", refresh: "refresh", upload: "upload", edit: "pen", lifecycle: "clock", undo: "undo" };
 function renderActivity() {
   const v = $("#v-activity"), jobs = (S.st && S.st.jobs) || [];
-  v.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><h2 style="margin:0;font-size:15px">Activity</h2><span class="muted">Downloads, deletes, tier changes and refreshes in this session</span><div class="grow"></div>${jobs.some(j => j.status !== "running") ? `<button class="btn sm" id="jClear">Clear finished</button>` : ""}</div>
+  v.innerHTML = `<div class="act-scroll"><div class="act-head"><h2>This session</h2><span class="muted">Downloads, deletes, tier changes, uploads and edits</span><div class="grow"></div>${jobs.some(j => j.status !== "running") ? `<button class="btn sm" id="jClear">Clear finished</button>` : ""}</div>
     <div class="jobs">${jobs.length ? jobs.map(j => {
       const p = j.totalBytes > 0 ? pct(j.bytes, j.totalBytes) : j.total > 0 ? pct(j.done, j.total) : 0;
       const indet = j.status === "running" && !p;
-      return `<div class="job ${esc(j.status)}"><div class="job-top">${ic(j.kind === "delete" ? "trash" : j.kind === "tier" ? "layers" : j.kind === "refresh" ? "refresh" : "download")}<b>${esc(j.title)}</b>
+      return `<div class="job ${esc(j.status)}"><div class="job-top">${ic(JOB_ICONS[j.kind] || "download")}<b>${esc(j.title)}</b>
         <span class="pill ${j.status === "done" ? "good" : j.status === "failed" ? "bad" : ""}">${esc(j.status)}</span>
         ${j.status === "running" && j.kind !== "zip" ? `<button class="btn sm" data-cancel="${esc(j.id)}">Cancel</button>` : ""}
-        ${j.dest && j.status !== "running" ? `<button class="btn sm" data-open="${esc(j.dest)}">${ic("folderOpen")}Show folder</button>` : ""}</div>
+        ${j.dest && j.status !== "running" ? `<button class="btn sm" data-open="${esc(j.dest)}">${ic("folderOpen")}Show folder</button>` : ""}
+        ${j.action && j.status !== "running" ? `<button class="btn sm" data-hist="${esc(j.action)}">Details</button>` : ""}</div>
         <div class="prog ${indet ? "indet" : ""}"><i style="width:${j.status === "done" ? 100 : p}%"></i></div>
-        <div class="muted">${j.kind === "refresh" ? (j.status === "running" ? "Listing again" : "Listed again") : `${fmtInt(j.done)}${j.total ? " of " + fmtInt(j.total) : ""} blobs${j.totalBytes ? ` · ${fmtBytes(j.bytes)} of ${fmtBytes(j.totalBytes)}` : j.bytes ? " · " + fmtBytes(j.bytes) : ""}`}${j.skipped ? ` · ${fmtInt(j.skipped)} skipped` : ""}${j.failed ? ` · <span class="warn">${fmtInt(j.failed)} failed</span>` : ""} · started ${esc(ago(Date.parse(j.started) / 1000))}${j.dest ? ` · to ${esc(j.dest)}` : ""}</div>
+        <div class="muted">${j.kind === "refresh" ? (j.status === "running" ? "Listing again" : "Listed again") : j.kind === "lifecycle" ? "Lifecycle policy written" : `${fmtInt(j.done)}${j.total ? " of " + fmtInt(j.total) : ""} ${j.kind === "upload" || j.kind === "edit" ? "files" : "blobs"}${j.totalBytes ? ` · ${fmtBytes(j.bytes)} of ${fmtBytes(j.totalBytes)}` : j.bytes ? " · " + fmtBytes(j.bytes) : ""}`}${j.skipped ? ` · ${fmtInt(j.skipped)} skipped` : ""}${j.failed ? ` · <span class="warn">${fmtInt(j.failed)} failed</span>` : ""} · started ${esc(ago(Date.parse(j.started) / 1000))}${j.dest ? ` · to ${esc(j.dest)}` : ""}</div>
         ${j.message ? `<div class="muted">${esc(j.message)}</div>` : ""}
         ${j.errors && j.errors.length ? `<ul>${j.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}</div>`;
-    }).join("") : `<div class="empty">${ic("pulse")}Nothing yet. Downloads, deletes and tier changes show up here.</div>`}</div>`;
+    }).join("") : `<div class="empty">${ic("pulse")}Nothing yet in this session.</div>`}</div>
+    <div class="act-head"><h2>History</h2><span class="muted">Every change Wastegate made to Azure from this PC, blob by blob</span><div class="grow"></div>
+      <select class="input sm" id="hScope"><option value="acct">This account</option><option value="all">All accounts</option></select></div>
+    <div id="hist"></div></div>`;
   $$("[data-cancel]", v).forEach(b => (b.onclick = () => api("/api/jobs/cancel", { id: b.dataset.cancel })));
   $$("[data-open]", v).forEach(b => (b.onclick = () => api("/api/open", { path: b.dataset.open }).catch(e => toast(e.message, "alert"))));
+  $$("[data-hist]", v).forEach(b => (b.onclick = () => historyDialog(b.dataset.hist)));
   if ($("#jClear")) $("#jClear").onclick = async () => { await api("/api/jobs/clear", {}); S.st.jobs = S.st.jobs.filter(j => j.status === "running"); renderActivity(); };
+  $("#hScope").value = S.histScope || (S.conn ? "acct" : "all");
+  $("#hScope").onchange = e => { S.histScope = e.target.value; renderHistory(); };
+  renderHistory();
+  loadHistory();
+}
+async function loadHistory() {
+  try { const r = await api("/api/actions"); S.hist = r.actions || []; S.histDir = r.dir || ""; } catch (e) { S.hist = null; S.histErr = e.message; }
+  if (S.tab === "activity") renderHistory();
+}
+const outcome = a => a.status === "done" ? "done" : a.status === "running" ? "running" : a.status;
+function renderHistory() {
+  const el = $("#hist");
+  if (!el) return;
+  if (!S.hist) { el.innerHTML = `<p class="faint">${S.histErr ? esc(S.histErr) : "Loading…"}</p>`; return; }
+  const acct = S.conn && S.conn.account, scope = ($("#hScope") && $("#hScope").value) || "all";
+  const list = S.hist.filter(a => scope === "all" || a.account === acct);
+  const shown = list.slice(0, S.histMore ? 2000 : 100);
+  el.innerHTML = list.length ? `<div class="hist">${shown.map(a => `<div class="hrow ${a.undoneBy ? "undone" : ""}" data-h="${esc(a.id)}">
+      ${ic(JOB_ICONS[a.kind] || "pulse")}<div class="hmain"><b>${esc(a.title)}</b><span class="muted">${esc(a.account)} · ${esc(a.who)} · ${esc(fmtDate(Date.parse(a.started) / 1000))}${a.changes ? ` · ${fmtInt(a.changes)} ${a.kind === "lifecycle" ? "policy" : a.changes === 1 ? "change" : "changes"}` : ""}${a.undoneBy ? " · undone" : ""}</span></div>
+      <span class="pill ${a.status === "done" ? "good" : a.status === "running" ? "" : "bad"}">${esc(outcome(a))}</span>
+      ${a.undo && a.undo.ok ? `<button class="btn sm" data-undo="${esc(a.id)}" ${a.account !== acct ? `disabled title="Open ${esc(a.account)} to undo this"` : ""}>${ic("undo")}Undo</button>` : ""}</div>`).join("")}</div>
+      ${list.length > shown.length ? `<button class="btn sm" id="hMore">Show all ${fmtInt(list.length)}</button>` : ""}
+      ${S.histDir ? `<p class="faint" style="margin:0">Kept in ${esc(S.histDir)}</p>` : ""}`
+    : `<div class="empty">${ic("pulse")}${scope === "all" ? "No changes made from this PC yet." : "No changes made to this account from this PC yet."}</div>`;
+  $$("[data-h]", el).forEach(r => (r.onclick = e => { if (!e.target.closest("[data-undo]")) historyDialog(r.dataset.h); }));
+  $$("[data-undo]", el).forEach(b => (b.onclick = () => undoDialog(S.hist.find(a => a.id === b.dataset.undo))));
+  if ($("#hMore")) $("#hMore").onclick = () => { S.histMore = true; renderHistory(); };
+}
+function protectText(p) {
+  if (!p) return "";
+  const parts = [p.softDelete ? `soft delete ${p.days} days` : "no soft delete"];
+  if (!p.hns) parts.push(p.versioning ? "versioning on" : p.known ? "no versioning" : "versioning unknown");
+  if (p.containerSoftDelete) parts.push(`container soft delete ${p.containerDays} days`);
+  return (p.hns ? "Data Lake: " : "") + parts.join(", ");
+}
+async function historyDialog(id) {
+  let r;
+  try { r = await api("/api/actions/changes?id=" + encodeURIComponent(id)); } catch (e) { toast(e.message, "alert"); return; }
+  const a = r.action, ch = r.changes || [], u = a.undo || {};
+  const row = c => {
+    const what = c.k === "container" ? c.c : c.k === "policy" ? "Lifecycle policy" : `${c.c}/${c.n}`;
+    const note = c.from || c.to ? `${esc(c.from || "?")} → ${esc(c.to || "?")}` : c.replaced ? "replaced a file" : c.k === "dir" ? "folder" : c.k === "container" ? "container" : c.k === "policy" ? (c.noPolicy ? "there was none before" : "") : "";
+    return `<tr><td class="mono">${esc(what)}</td><td class="num">${c.s ? fmtBytes(c.s) : ""}</td><td>${note}</td></tr>`;
+  };
+  const ok = await dialog({
+    title: a.title, wide: true,
+    body: `${kv([["Account", a.account], ["By", a.who], ["Started", fmtDate(Date.parse(a.started) / 1000)], ["Ended", a.ended ? fmtDate(Date.parse(a.ended) / 1000) : ""],
+      ["Result", `${outcome(a)} · ${fmtInt(a.done)} done${a.skipped ? `, ${fmtInt(a.skipped)} skipped` : ""}${a.failed ? `, ${fmtInt(a.failed)} failed` : ""}`],
+      ["Protection then", protectText(a.protect)],
+      ["Undo", a.undoneBy ? "Undone" : u.ok ? u.label + (u.until ? ` (until ${fmtDate(Date.parse(u.until) / 1000)})` : "") : u.why]])}
+      ${a.message ? `<p class="muted" style="margin:0">${esc(a.message)}</p>` : ""}
+      ${a.logError ? `<div class="callout warn">${ic("alert")}<span>Not every change could be written down: ${esc(a.logError)}</span></div>` : ""}
+      ${ch.length ? `<div class="hist-changes"><table class="mini"><tr><th>What</th><th class="num">Size</th><th></th></tr>${ch.map(row).join("")}</table></div>${a.changes > ch.length ? `<p class="faint" style="margin:0">The first ${fmtInt(ch.length)} of ${fmtInt(a.changes)}: the CSV has them all.</p>` : ""}` : `<p class="faint" style="margin:0">No changes were made.</p>`}`,
+    actions: [{ label: "Download CSV", id: "hCsv" }, { label: "Close" }, ...(u.ok && !a.undoneBy ? [{ label: "Undo…", kind: "primary", value: true }] : [])],
+    onOpen: bd => { $("#hCsv", bd).onclick = e => { e.preventDefault(); download("/api/actions/changes?format=csv&id=" + encodeURIComponent(a.id)); }; },
+  });
+  if (ok) undoDialog(a);
+}
+async function undoDialog(a) {
+  if (!a) return;
+  if (!S.conn || S.conn.account !== a.account) { toast(`Open ${a.account} to undo this`, "info"); return; }
+  const n = fmtInt(a.changes), u = a.undo || {};
+  const what = {
+    delete: `Restores the ${n} deleted ${a.changes === 1 ? "item" : "items"} from soft delete${a.protect && a.protect.versioning && !a.protect.hns ? " or their previous versions" : ""}${u.until ? `, possible until ${esc(fmtDate(Date.parse(u.until) / 1000))}` : ""}. Restored data is billed again. Anything of the same name created since is left alone.`,
+    tier: `Moves the ${n} ${a.changes === 1 ? "blob" : "blobs"} back to the tier each had. Blobs that changed tier since are left alone. Leaving Cool, Cold or Archive before their minimum days is charged as if they had stayed.`,
+    upload: `Deletes the files this upload created, if nobody changed them since. Files it replaced keep their new content.`,
+    edit: `Writes back the text the file had before this edit, if nobody changed it since.`,
+    lifecycle: `Puts the account's lifecycle policy back as it was before (or removes it, if there was none), if it hasn't changed since.`,
+  }[a.kind] || "";
+  const ok = await dialog({
+    title: "Undo: " + a.title,
+    body: `<p style="margin:0">${what}</p>
+      ${u.why ? `<div class="callout">${ic("info")}<span>${esc(u.why)}</span></div>` : ""}
+      ${u.archive ? `<div class="callout warn">${ic("alert")}<span>These blobs are in Archive now: going back means rehydrating them, which takes hours and is charged.</span></div><label class="field">Rehydration priority<select class="input" id="dPri"><option>Standard</option><option>High</option></select></label>` : ""}
+      <p class="muted" style="margin:0">The undo is itself recorded in History.</p>`,
+    actions: [{ label: "Cancel" }, { label: "Undo", kind: "primary", value: true }],
+  });
+  if (!ok) return;
+  try { await api("/api/actions/undo", { id: a.id, priority: ok.form.dPri || "" }); toast("Undoing: see Activity", "info"); }
+  catch (e) { toast("Not undone: " + e.message, "alert"); }
+  loadHistory();
 }
 
 // ============================================================ about

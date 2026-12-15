@@ -127,11 +127,15 @@ func (a *app) apiUpload(w http.ResponseWriter, r *http.Request) {
 	a.mu.RLock()
 	conn := a.conn
 	a.mu.RUnlock()
-	if conn == nil {
-		fail(w, 400, errors.New("connect first"))
+	if err := writable(conn); err != nil {
+		fail(w, 403, err)
 		return
 	}
-	n, err := uploadStream(r.Context(), conn.client, cont, name, r.Body, r.ContentLength, tier, q.Get("replace") == "1")
+	replace := q.Get("replace") == "1"
+	n, etag, sum, err := uploadStreamTag(r.Context(), conn.client, cont, name, r.Body, r.ContentLength, tier, replace)
+	if err == nil {
+		a.uploadAction(conn, q.Get("batch"), cont).record(change{Cont: cont, Name: name, Size: n, ETag: etag, MD5: sum, Replaced: replace, To: tier})
+	}
 	if err != nil {
 		var re *azcore.ResponseError
 		if errors.As(err, &re) && (re.StatusCode == 409 || re.StatusCode == 412) {
@@ -148,6 +152,7 @@ func (a *app) apiUpload(w http.ResponseWriter, r *http.Request) {
 // touched again, so the tree shows exact sizes.
 func (a *app) apiUploadDone(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Batch   string   `json:"batch"`
 		Cont    string   `json:"cont"`
 		Folder  string   `json:"folder"`
 		Files   int64    `json:"files"`
@@ -161,7 +166,14 @@ func (a *app) apiUploadDone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	title := fmt.Sprintf("Uploaded %d %s to %s", req.Files, plural(req.Files, "file", "files"), strings.TrimSuffix(req.Cont+"/"+req.Folder, "/"))
-	a.jobs.start("upload", title, req.Files+req.Failed+req.Skipped, req.Bytes, func(ctx context.Context, j *job) error {
+	a.mu.Lock()
+	rec := a.uploads[req.Batch]
+	delete(a.uploads, req.Batch)
+	a.mu.Unlock()
+	if rec != nil {
+		rec.setTitle(title)
+	}
+	a.jobs.startWith("upload", title, req.Files+req.Failed+req.Skipped, req.Bytes, rec, func(ctx context.Context, j *job) error {
 		j.add(req.Files, req.Bytes)
 		j.mu.Lock()
 		j.Failed, j.Skipped = req.Failed, req.Skipped
@@ -183,9 +195,34 @@ func plural(n int64, one, many string) string {
 	return many
 }
 
-// uploadStream writes r to a block blob. Small bodies go in one Put Blob;
-// bigger ones as blocks, committed with Put Block List.
+// uploadAction is the action-log entry of an upload batch, begun by its first file.
+func (a *app) uploadAction(conn *connection, batch, cont string) *actionRec {
+	if batch == "" {
+		batch = "-"
+	}
+	a.uploadMu.Lock()
+	defer a.uploadMu.Unlock()
+	a.mu.RLock()
+	rec := a.uploads[batch]
+	a.mu.RUnlock()
+	if rec == nil {
+		rec = a.beginAction(conn, action{Kind: "upload", Title: "Upload to " + cont})
+		a.mu.Lock()
+		a.uploads[batch] = rec
+		a.mu.Unlock()
+	}
+	return rec
+}
+
 func uploadStream(ctx context.Context, c *blobClient, cont, name string, r io.Reader, size int64, tier string, replace bool) (int64, error) {
+	n, _, _, err := uploadStreamTag(ctx, c, cont, name, r, size, tier, replace)
+	return n, err
+}
+
+// uploadStreamTag writes r to a block blob and returns its size, ETag and
+// Content-MD5. Small bodies go in one Put Blob; bigger ones as blocks, committed
+// with Put Block List.
+func uploadStreamTag(ctx context.Context, c *blobClient, cont, name string, r io.Reader, size int64, tier string, replace bool) (int64, string, string, error) {
 	hdr := map[string]string{"x-ms-blob-content-type": uploadContentType(name)}
 	if tier != "" {
 		hdr["x-ms-access-tier"] = tier
@@ -197,15 +234,18 @@ func uploadStream(ctx context.Context, c *blobClient, cont, name string, r io.Re
 	first := make([]byte, uploadBlock)
 	n, err := io.ReadFull(r, first)
 	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
-		return 0, err
+		return 0, "", "", err
 	}
 	first = first[:n]
 	if n < uploadBlock { // the whole file fits in one request
 		sum.Write(first)
 		hdr["x-ms-blob-type"] = "BlockBlob"
 		hdr["x-ms-blob-content-md5"] = base64.StdEncoding.EncodeToString(sum.Sum(nil))
-		_, err := c.putBlob(ctx, cont, name, first, hdr["x-ms-blob-content-type"], hdr)
-		return int64(n), err
+		h, err := c.putBlob(ctx, cont, name, first, hdr["x-ms-blob-content-type"], hdr)
+		if err != nil {
+			return int64(n), "", "", err
+		}
+		return int64(n), h.Get("ETag"), hdr["x-ms-blob-content-md5"], nil
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -259,13 +299,17 @@ func uploadStream(ctx context.Context, c *blobClient, cont, name string, r io.Re
 	close(work)
 	wg.Wait()
 	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
-		return total, cause
+		return total, "", "", cause
 	}
 	if size >= 0 && total != size {
-		return total, fmt.Errorf("got %d of %d bytes: the upload was cut short", total, size)
+		return total, "", "", fmt.Errorf("got %d of %d bytes: the upload was cut short", total, size)
 	}
 	hdr["x-ms-blob-content-md5"] = base64.StdEncoding.EncodeToString(sum.Sum(nil))
-	return total, c.putBlockList(ctx, cont, name, ids, hdr)
+	h, err := c.putBlockList(ctx, cont, name, ids, hdr)
+	if err != nil {
+		return total, "", "", err
+	}
+	return total, h.Get("ETag"), hdr["x-ms-blob-content-md5"], nil
 }
 
 func (c *blobClient) putBlock(ctx context.Context, cont, name, id string, data []byte) error {
@@ -291,23 +335,23 @@ func (c *blobClient) putBlock(ctx context.Context, cont, name, id string, data [
 	return nil
 }
 
-func (c *blobClient) putBlockList(ctx context.Context, cont, name string, ids []string, hdr map[string]string) error {
+func (c *blobClient) putBlockList(ctx context.Context, cont, name string, ids []string, hdr map[string]string) (http.Header, error) {
 	type blockList struct {
 		XMLName xml.Name `xml:"BlockList"`
 		Latest  []string `xml:"Latest"`
 	}
 	body, err := xml.Marshal(blockList{Latest: ids})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	body = append([]byte(xml.Header), body...)
 	u := c.urlFor(c.base, cont, name, url.Values{"comp": {"blocklist"}})
 	req, err := runtime.NewRequest(ctx, http.MethodPut, u)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := req.SetBody(streaming.NopCloser(bytes.NewReader(body)), "application/xml"); err != nil {
-		return err
+		return nil, err
 	}
 	req.Raw().Header.Set("x-ms-version", apiVersion)
 	for k, v := range hdr {
@@ -315,11 +359,11 @@ func (c *blobClient) putBlockList(ctx context.Context, cont, name string, ids []
 	}
 	resp, err := c.pl.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return runtime.NewResponseError(resp)
+		return nil, runtime.NewResponseError(resp)
 	}
-	return nil
+	return resp.Header, nil
 }
