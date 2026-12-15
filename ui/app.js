@@ -3513,7 +3513,7 @@ async function aboutDialog() {
   const src = a.source || base.source || "", lic = a.license || base.license || "MIT";
   const link = (u, t) => ({ html: `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>` });
   const parts = (a.notices || "").split(/\n={78}\n/).slice(1).map(s => s.split("\n")[0]);
-  const body = `<div class="about-top">${logo}<div><b>Wastegate ${esc(ver)}</b><span class="muted">WizTree for Azure Storage and Microsoft Fabric</span></div></div>
+  const body = `<div class="about-top">${logo}<div><b>Wastegate ${esc(ver)}</b><span class="muted">Explore, manage and clean up Azure Storage, and look inside Microsoft Fabric OneLake</span></div></div>
     ${kv([
       ["Report made with", !LIVE && ver ? "Wastegate " + ver : ""],
       ["Author", a.author || base.author],

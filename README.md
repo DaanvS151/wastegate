@@ -1,6 +1,6 @@
 # Wastegate
 
-**Vent the excess.** WizTree for Azure Storage and Microsoft Fabric. Pick any storage account or Fabric workspace you can access, scan it in seconds, and see where the space and the money go. Then act on it: download, re-tier, delete, set lifecycle rules, or fix the tables and folders that waste it.
+**Vent the excess.** Explore, manage and clean up Azure Storage, and look inside Microsoft Fabric OneLake. Pick any storage account or Fabric workspace you can access, scan it in seconds, and see where the space and the money go. Then manage it in place: upload, edit, download, re-tier, delete and restore, set lifecycle rules, and fix the tables and folders that waste space, with a history of every change and undo for most of them.
 
 ![Wastegate exploring a storage account](screenshots/dark/05-explorer-blob-selected.png)
 
