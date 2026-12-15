@@ -161,6 +161,15 @@ Double-click a file, or press Space.
 - Every action runs as a job with progress and cancel (the **Activity** tab), and the tree updates itself afterwards.
 - **OneLake is read-only:** Fabric items own their data, so changes are neither offered nor accepted there.
 
+### Overview
+
+**Overview**, beside Storage accounts and Fabric, sums up every account the sign-in can see, in every directory, without scanning any:
+- four figures: what's stored, its monthly list price, the change over 30 days, and how much is in Hot;
+- where to look first: accounts with no lifecycle rule, accounts that keep every old version (versioning on, no rule deletes them), accounts that grew more than 10% in a month, and empty accounts. Each one narrows the table to its accounts;
+- every account by monthly list price, with its size, 30-day change and Hot share. A click opens it.
+
+It reads Azure Monitor's size by tier and 30-day history (blob storage, hidden data included), each account's protection settings and lifecycle policy, and list prices, priced as the Insights page prices them. Answers are kept for an hour, so a second look costs nothing; **Refresh** asks again.
+
 ### History and undo
 
 Every change Wastegate makes to Azure is written down on this PC, blob by blob: what changed, when, by whom, and the account's protection at the time. **Activity › History** lists them all, across restarts and accounts, with each change's details and a CSV of every blob it touched. The log lives beside your settings (`%APPDATA%\Wastegate\actions`), or in `wastegate-actions` next to the exe in portable mode.
@@ -369,6 +378,7 @@ Folders keep their largest 1,000 blobs by name (`--top-files`), and smaller ones
 | `scan.go`, `index.go`, `persist.go` | the scanner, the on-disk blob index, saved scans |
 | `ops.go`, `edit.go`, `upload.go`, `preview.go` | downloads, tier changes and deletes; editing; uploads; previews |
 | `actions.go` | the action log on this PC, History, and undo |
+| `estate.go` | the Overview: every account measured without a scan |
 | `diagnostics.go`, `compare.go`, `costs.go`, `traffic.go` | data health, what changed, billed costs, traffic |
 | `delta.go`, `deltalog.go`, `pqread.go`, `parquet.go` | Delta tables, their logs, and the Parquet readers |
 | `lifecycle.go`, `compress.go`, `drift.go` | lifecycle rules, compression savings, schema drift |
