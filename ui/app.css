@@ -387,7 +387,23 @@ table.mini th { color: var(--ink2); font-weight: 600; }
 .checks .na .ic { color: var(--ink3); }
 
 /* activity and progress */
-.jobs { flex: 1; overflow: auto; display: grid; gap: 10px; align-content: start; }
+.act-scroll { flex: 1; min-height: 0; overflow: auto; display: grid; gap: 10px; align-content: start; }
+.act-head { display: flex; align-items: center; gap: 10px; }
+.act-head:not(:first-child) { margin-top: 12px; }
+.act-head h2 { margin: 0; font-size: 15px; }
+.act-head select.input { width: auto; height: 28px; font-size: 12.5px; }
+.jobs { display: grid; gap: 10px; align-content: start; }
+.hist { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.hrow { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.hrow:last-child { border-bottom: 0; }
+.hrow:hover { background: var(--hover); }
+.hrow > .ic { color: var(--ink2); flex: none; }
+.hrow.undone .hmain b { text-decoration: line-through; color: var(--ink2); }
+.hmain { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.hmain b, .hmain span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hmain span { font-size: 12px; }
+.hist-changes { max-height: 340px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.hist-changes table.mini td.mono { word-break: break-all; }
 .job { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid; gap: 8px; }
 .job-top { display: flex; align-items: center; gap: 10px; }
 .job-top b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

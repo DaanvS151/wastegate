@@ -32,6 +32,9 @@ type app struct {
 	token, addr string
 	hub         *hub
 	jobs        *jobManager
+	actions     *actionLog            // every change made to Azure, kept on this PC
+	uploads     map[string]*actionRec // upload batches in progress, by the batch ID the page gives
+	uploadMu    sync.Mutex            // one action per upload batch
 	cfg         *config
 	workers     int
 	topFiles    int
@@ -97,6 +100,8 @@ func newApp(cfg *config, workers, topFiles, maxNodes int) *app {
 		zips: map[string][]opItem{}, downloads: map[string]bool{},
 	}
 	a.jobs = &jobManager{hub: a.hub}
+	a.actions = newActionLog(actionsDir())
+	a.uploads = map[string]*actionRec{}
 	return a
 }
 
@@ -127,6 +132,9 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("GET /{$}", a.page)
 	mux.HandleFunc("GET /api/state", a.apiState)
 	mux.HandleFunc("GET /api/about", a.apiAbout)
+	mux.HandleFunc("GET /api/actions", a.apiActions)
+	mux.HandleFunc("GET /api/actions/changes", a.apiActionChanges)
+	mux.HandleFunc("POST /api/actions/undo", a.writeGuard(a.apiActionUndo))
 	mux.HandleFunc("GET /api/events", a.hub.serve)
 	mux.HandleFunc("POST /api/signin", a.apiSignin)
 	mux.HandleFunc("POST /api/signout", a.apiSignout)

@@ -67,8 +67,9 @@ wastegate-cli.exe report --sas "https://acct.blob.core.windows.net/?sv=..." -o x
 **Where it keeps things:**
 - Settings and recent connections: `%APPDATA%\Wastegate\config.json`. Never secrets.
 - Saved scans: `%LOCALAPPDATA%\Wastegate\scans`.
+- The action log, every change made to Azure (History in Activity): `%APPDATA%\Wastegate\actions`.
 - Each scan's blob index while it's open: `%TEMP%\Wastegate`. Left-over index files are removed after 3 days.
-- **Fully portable:** to keep settings and scans next to the exe instead, create an empty `wastegate.json` beside it. Scans then go to `wastegate-scans` in the same folder.
+- **Fully portable:** to keep settings and scans next to the exe instead, create an empty `wastegate.json` beside it. Scans then go to `wastegate-scans` and the action log to `wastegate-actions` in the same folder.
 
 A copy downloaded with a browser makes SmartScreen warn about an unknown publisher, because the exe isn't code-signed. Install with the command above to avoid that, or unblock the file first (see Install).
 
@@ -156,8 +157,22 @@ Double-click a file, or press Space.
 - **Upload** files or whole folders: drop them on a folder, or use **Upload**.
   - Big files go up in 8 MiB blocks, four at a time, each with its MD5, and the whole file's MD5 is set on the blob.
   - Names that already exist are found first: skip or replace them, so nothing is overwritten by accident.
+- **Edit** text files in place (see Preview). On a Data Lake account a save keeps no copy of what it overwrites, soft delete or not, and Data Lake takes no snapshots: the dialog says so before you save.
 - Every action runs as a job with progress and cancel (the **Activity** tab), and the tree updates itself afterwards.
 - **OneLake is read-only:** Fabric items own their data, so changes are neither offered nor accepted there.
+
+### History and undo
+
+Every change Wastegate makes to Azure is written down on this PC, blob by blob: what changed, when, by whom, and the account's protection at the time. **Activity › History** lists them all, across restarts and accounts, with each change's details and a CSV of every blob it touched. The log lives beside your settings (`%APPDATA%\Wastegate\actions`), or in `wastegate-actions` next to the exe in portable mode.
+
+Undo works from that record, where Azure allows it:
+- **Tier changes:** each blob goes back to the tier it had, if it's still where Wastegate put it. Blobs that left Archive start rehydrating (hours, charged), and leaving Cool, Cold or Archive early is charged as if they had stayed.
+- **Deletes:** blobs, folders and containers come back from soft delete while it keeps them, or with versioning on, from their newest previous version. Data Lake files and folders come back by the deletion ID Azure gave each delete. A deleted container can be restored about half a minute after the delete.
+- **Uploads:** the files an upload created are removed, along with the Data Lake folders made for them, while they still hold what was uploaded. Files it replaced keep their new content.
+- **Edits:** the earlier text is written back from the version, snapshot or soft-deleted snapshot that kept it, if nobody changed the file since. On a Data Lake account nothing keeps it, so there is no undo.
+- **Lifecycle rules:** the account's policy is put back as it was before (or removed, if it had none), if nobody changed it since.
+
+Anything changed since is left as it is, and the undo says which. An undo is recorded too.
 
 ### Find
 
@@ -273,8 +288,9 @@ On the command line, choose a method with `--method cli|browser|device|sp|cert|m
 
 - **Local only.** The server listens on `127.0.0.1` only. Each launch makes a random token that the window gets as an HttpOnly, SameSite=Strict cookie, and every request without it is refused. Requests with a foreign `Host` or `Origin` are refused too, which blocks DNS rebinding and cross-site requests.
 - **No stored secrets.** Secrets live in memory for the session only. Wastegate saves just your settings (currency, region, whether to keep scans) and the names of recent connections. Saved scans hold names, sizes and dates, never credentials.
-- **Confirmed changes.**
+- **Confirmed and recorded changes.**
   - Deletes and tier changes always ask first, list every item, and say whether soft delete can undo them.
+  - Every change is written to the action log on this PC, and History can undo most of them.
   - Edits show every change before saving and never overwrite a file someone else changed.
   - Lifecycle rules are simulated before they're applied.
 - **Guarded files and data.** Downloads can't write outside the folder you chose, whatever the blob names contain. OneLake data is read-only: the server refuses every change there.
@@ -322,7 +338,7 @@ Folders keep their largest 1,000 blobs by name (`--top-files`), and smaller ones
 - **Data Lake accounts:**
   - A deleted folder keeps its contents soft-deleted, but listings show only the folder. The reconciliation shows that as an unexplained difference.
   - The per-item overhead of 200 bytes is measured, not documented by Microsoft.
-- **Duplicates** rely on Content-MD5, which large blobs uploaded in blocks often lack.
+- **Duplicates** rely on Content-MD5, which large blobs uploaded in blocks often lack. OneLake files carry none, so there the card says it can't measure them; the Cool-down card isn't shown for OneLake either, since Wastegate only reads it.
 - **Delta:**
   - Checkpoints compressed with ZSTD can't be read yet (Snappy, gzip, LZ4 and uncompressed can), and those tables say so.
   - A table's log is read as of the scan: if the table changed since, its numbers describe the scan.
@@ -348,6 +364,7 @@ Folders keep their largest 1,000 blobs by name (`--top-files`), and smaller ones
 | `storage.go`, `xmlfast.go`, `limiter.go` | the Blob REST client, its listing parser, adaptive concurrency |
 | `scan.go`, `index.go`, `persist.go` | the scanner, the on-disk blob index, saved scans |
 | `ops.go`, `edit.go`, `upload.go`, `preview.go` | downloads, tier changes and deletes; editing; uploads; previews |
+| `actions.go` | the action log on this PC, History, and undo |
 | `diagnostics.go`, `compare.go`, `costs.go`, `traffic.go` | data health, what changed, billed costs, traffic |
 | `delta.go`, `deltalog.go`, `pqread.go`, `parquet.go` | Delta tables, their logs, and the Parquet readers |
 | `lifecycle.go`, `compress.go`, `drift.go` | lifecycle rules, compression savings, schema drift |
@@ -375,7 +392,15 @@ The tests run against a fake Blob service, a fake Data Lake (DFS) listing, a fak
 - **Delta and Parquet:**
   - the Delta inventory, and the log reader on a real table written by delta-rs (appends, a partition overwrite, a checkpoint, OPTIMIZE and an orphan file), including Iceberg metadata;
   - the Parquet decoder, on files pyarrow wrote with each encoding, codec and page version.
-- **OneLake:** workspaces and capacities, items, shortcuts left unscanned, and read-only mode.
+- **OneLake:** workspaces and capacities, items, shortcuts left unscanned, read-only mode, and the Iceberg metadata folder OneLake makes up for each Delta table, which isn't counted.
+- **History and undo:** every kind of change is logged blob by blob and undone against the fake service, with soft delete, Data Lake deletion IDs and container restore; changes made since are left alone; the log survives a restart.
+- **The page itself:** a headless Chrome or Edge drives the real interface against the fake service, and the tests check what reached the fake Azure, not just what the page shows:
+  - the Cool-down card's tier change, the general tier dialog's defaults, and undo from History;
+  - deleting a folder (with its typed confirmation) and restoring it;
+  - the About panel.
+  These are skipped when neither browser is installed (`WASTEGATE_BROWSER` picks one).
+
+Write actions were also run against real Azure on throwaway accounts (a flat one with and without versioning, and a Data Lake one), each result checked with direct Azure calls: uploads, tier changes, Archive and rehydration, edits, file, folder and container deletes, lifecycle rules, and the undo of each.
 
 ```
 $env:WASTEGATE_PERF = 1; go test -run Speed -v .      # million-blob speed test

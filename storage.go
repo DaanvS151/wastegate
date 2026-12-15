@@ -563,27 +563,43 @@ func (c *blobClient) accessControl(ctx context.Context, cont, path string) (http
 // ---------- changes ----------
 
 func (c *blobClient) deleteBlob(ctx context.Context, cont, name string) error {
-	_, err := c.do(ctx, http.MethodDelete, c.urlFor(c.base, cont, name, nil), map[string]string{"x-ms-delete-snapshots": "include"})
-	switch s := statusOf(err); {
-	case s == 404:
-		return nil // already gone
-	case s == 400 || s == 409: // e.g. snapshots unsupported here: retry plainly
-		_, err = c.do(ctx, http.MethodDelete, c.urlFor(c.base, cont, name, nil), nil)
-		if statusOf(err) == 404 {
-			return nil
-		}
-	}
-	if err == nil {
-		return nil
-	}
+	_, _, err := c.deleteBlobID(ctx, cont, name, "")
 	return err
 }
 
-// deleteDir removes a directory and everything in it, in a hierarchical-namespace account.
-func (c *blobClient) deleteDir(ctx context.Context, cont, path string) error {
-	if c.dfs == "" {
-		return errors.New("no Data Lake endpoint")
+// deleteBlobID deletes a blob with its snapshots; with ifMatch, only while its
+// ETag is that. gone says it was there to delete; deletionID is what a Data Lake
+// account with soft delete answers, to restore it by (empty elsewhere).
+func (c *blobClient) deleteBlobID(ctx context.Context, cont, name, ifMatch string) (deletionID string, gone bool, err error) {
+	hdr := map[string]string{"x-ms-delete-snapshots": "include"}
+	if ifMatch != "" {
+		hdr["If-Match"] = ifMatch
 	}
+	resp, err := c.do(ctx, http.MethodDelete, c.urlFor(c.base, cont, name, nil), hdr)
+	switch s := statusOf(err); {
+	case s == 404:
+		return "", false, nil // already gone
+	case s == 400 || s == 409: // e.g. snapshots unsupported here: retry plainly
+		delete(hdr, "x-ms-delete-snapshots")
+		resp, err = c.do(ctx, http.MethodDelete, c.urlFor(c.base, cont, name, nil), hdr)
+		if statusOf(err) == 404 {
+			return "", false, nil
+		}
+	}
+	if err != nil {
+		return "", false, err
+	}
+	resp.Body.Close()
+	return resp.Header.Get("x-ms-deletion-id"), true, nil
+}
+
+// deleteDir removes a directory and everything in it, in a hierarchical-namespace
+// account, and returns the deletion ID to restore it by when soft delete is on.
+func (c *blobClient) deleteDir(ctx context.Context, cont, path string) (string, error) {
+	if c.dfs == "" {
+		return "", errors.New("no Data Lake endpoint")
+	}
+	id := ""
 	for cont2 := ""; ; {
 		q := url.Values{"recursive": {"true"}}
 		if cont2 != "" {
@@ -591,24 +607,173 @@ func (c *blobClient) deleteDir(ctx context.Context, cont, path string) error {
 		}
 		resp, err := c.do(ctx, http.MethodDelete, c.urlFor(c.dfs, cont, path, q), nil)
 		if statusOf(err) == 404 {
-			return nil
+			return id, nil
 		}
 		if err != nil {
-			return err
+			return id, err
 		}
 		resp.Body.Close()
+		if d := resp.Header.Get("x-ms-deletion-id"); d != "" {
+			id = d
+		}
 		if cont2 = resp.Header.Get("x-ms-continuation"); cont2 == "" {
-			return nil
+			return id, nil
 		}
 	}
 }
 
+// deleteEmptyDir removes a Data Lake directory only if it is empty: Azure refuses
+// a non-recursive delete of one that isn't (gone false, no error).
+func (c *blobClient) deleteEmptyDir(ctx context.Context, cont, path string) (deletionID string, gone bool, err error) {
+	if c.dfs == "" {
+		return "", false, errors.New("no Data Lake endpoint")
+	}
+	resp, err := c.do(ctx, http.MethodDelete, c.urlFor(c.dfs, cont, path, url.Values{"recursive": {"false"}}), nil)
+	switch statusOf(err) {
+	case 0:
+		resp.Body.Close()
+		return resp.Header.Get("x-ms-deletion-id"), true, nil
+	case 404, 409:
+		return "", false, nil
+	}
+	return "", false, err
+}
+
 func (c *blobClient) deleteContainer(ctx context.Context, cont string) error {
-	_, err := c.do(ctx, http.MethodDelete, c.urlFor(c.base, cont, "", url.Values{"restype": {"container"}}), nil)
+	resp, err := c.do(ctx, http.MethodDelete, c.urlFor(c.base, cont, "", url.Values{"restype": {"container"}}), nil)
 	if statusOf(err) == 404 {
 		return nil
 	}
+	if err == nil {
+		resp.Body.Close()
+	}
 	return err
+}
+
+// ---------- restoring ----------
+
+// undeleteBlob restores a soft-deleted blob and its soft-deleted snapshots. With
+// versioning on, Azure answers OK but brings no blob back: see restoreVersion.
+func (c *blobClient) undeleteBlob(ctx context.Context, cont, name string) error {
+	return c.put(ctx, c.urlFor(c.base, cont, name, url.Values{"comp": {"undelete"}}), nil)
+}
+
+// undeletePath restores a soft-deleted Data Lake file or folder (with all it
+// held) by the deletion ID its delete answered.
+func (c *blobClient) undeletePath(ctx context.Context, cont, name, deletionID string) error {
+	return c.put(ctx, c.urlFor(c.base, cont, name, url.Values{"comp": {"undelete"}}),
+		map[string]string{"x-ms-undelete-source": escapeName(name) + "?deletionid=" + url.QueryEscape(deletionID)})
+}
+
+type deletedPath struct {
+	Name       string `xml:"Name"`
+	DeletionID string `xml:"DeletionId"`
+	Deleted    string `xml:"Properties>DeletedTime"`
+}
+
+// deletedPaths lists the soft-deleted paths of a Data Lake container under prefix.
+func (c *blobClient) deletedPaths(ctx context.Context, cont, prefix string) ([]deletedPath, error) {
+	var out []deletedPath
+	for marker := ""; ; {
+		q := url.Values{"restype": {"container"}, "comp": {"list"}, "showonly": {"deleted"}, "prefix": {prefix}}
+		if marker != "" {
+			q.Set("marker", marker)
+		}
+		var p struct {
+			Paths []deletedPath `xml:"Blobs>Blob"`
+			Next  string        `xml:"NextMarker"`
+		}
+		if err := c.getXML(ctx, c.urlFor(c.base, cont, "", q), &p); err != nil {
+			return nil, err
+		}
+		out = append(out, p.Paths...)
+		if marker = p.Next; marker == "" || len(out) > 10000 {
+			return out, nil
+		}
+	}
+}
+
+// restoreVersion makes a previous version the blob again: how a deleted blob
+// comes back when versioning is on.
+func (c *blobClient) restoreVersion(ctx context.Context, cont, name, versionID string) error {
+	return c.put(ctx, c.urlFor(c.base, cont, name, nil), map[string]string{
+		"x-ms-copy-source": c.urlFor(c.base, cont, name, url.Values{"versionid": {versionID}})})
+}
+
+// deletedContainer returns the version of the newest soft-deleted container of
+// that name, or "" when there is none.
+func (c *blobClient) deletedContainer(ctx context.Context, name string) (string, error) {
+	q := url.Values{"comp": {"list"}, "include": {"deleted"}, "prefix": {name}}
+	u := c.base + "?" + q.Encode()
+	if c.sas != "" {
+		u += "&" + c.sas
+	}
+	var p struct {
+		Containers []struct {
+			Name    string `xml:"Name"`
+			Deleted bool   `xml:"Deleted"`
+			Version string `xml:"Version"`
+			When    string `xml:"Properties>DeletedTime"`
+		} `xml:"Containers>Container"`
+	}
+	if err := c.getXML(ctx, u, &p); err != nil {
+		return "", err
+	}
+	best, when := "", time.Time{}
+	for _, ct := range p.Containers {
+		if ct.Name != name || !ct.Deleted {
+			continue
+		}
+		t, _ := http.ParseTime(ct.When)
+		if best == "" || t.After(when) {
+			best, when = ct.Version, t
+		}
+	}
+	return best, nil
+}
+
+// restoreContainer brings a soft-deleted container back under its own name.
+// Azure refuses for about half a minute after the delete, so it tries again for
+// up to two minutes.
+func (c *blobClient) restoreContainer(ctx context.Context, name, version string) error {
+	u := c.urlFor(c.base, name, "", url.Values{"restype": {"container"}, "comp": {"undelete"}})
+	hdr := map[string]string{"x-ms-deleted-container-name": name, "x-ms-deleted-container-version": version}
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		err := c.put(ctx, u, hdr)
+		var re *azcore.ResponseError
+		if err == nil || !errors.As(err, &re) || re.ErrorCode != "ContainerBeingDeleted" || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Second):
+		}
+	}
+}
+
+// readAt reads a whole snapshot or version of a blob (q: snapshot= or versionid=).
+func (c *blobClient) readAt(ctx context.Context, cont, name string, q url.Values, limit int64) ([]byte, error) {
+	resp, err := c.do(ctx, http.MethodGet, c.urlFor(c.base, cont, name, q), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err == nil && int64(len(b)) > limit {
+		err = fmt.Errorf("larger than %s", humanBytes(limit))
+	}
+	return b, err
+}
+
+func (c *blobClient) put(ctx context.Context, u string, hdr map[string]string) error {
+	resp, err := c.do(ctx, http.MethodPut, u, hdr)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
 }
 
 func (c *blobClient) setTier(ctx context.Context, cont, name, tier, priority string) error {

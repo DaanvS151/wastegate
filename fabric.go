@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -294,6 +295,7 @@ func (c *blobClient) listDFS(ctx context.Context, cont, prefix, marker string) (
 			ContentLength string `json:"contentLength"`
 			LastModified  string `json:"lastModified"`
 			CreationTime  string `json:"creationTime"`
+			Owner         string `json:"owner"`
 		} `json:"paths"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
@@ -306,6 +308,14 @@ func (c *blobClient) listDFS(ctx context.Context, cont, prefix, marker string) (
 	hot := tierCode("Hot")
 	for _, e := range body.Paths {
 		if e.IsDirectory == "true" {
+			// OneLake shows a Delta table to Iceberg engines through a metadata
+			// folder it makes up on the fly: nothing is stored or billed for it.
+			// A folder listing includes it (after the files, maybe on a later
+			// page), without the creation time and owner every real folder has;
+			// recursive and Blob listings leave it out.
+			if path.Base(e.Name) == "metadata" && e.CreationTime == "" && e.Owner == "" {
+				continue
+			}
 			p.Prefixes = append(p.Prefixes, e.Name+"/")
 			continue
 		}
