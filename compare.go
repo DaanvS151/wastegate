@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -147,11 +148,23 @@ func compareScans(prev, cur *result) *comparison {
 		// they are listed instead. Spread over many (a partitioned dataset
 		// growing a folder a day), the folder itself is the place to point at.
 		var same, big int64
-		for _, k := range n.dirs {
-			if kd := walk(k); delta != 0 && kd != 0 && (kd > 0) == (delta > 0) {
+		count := func(kd int64) {
+			if delta != 0 && kd != 0 && (kd > 0) == (delta > 0) {
 				same += abs64(kd)
 				if abs64(kd)*20 >= abs64(delta) {
 					big++
+				}
+			}
+		}
+		here := map[string]bool{}
+		for _, k := range n.dirs {
+			here[k.name] = true
+			count(walk(k))
+		}
+		if p != nil { // sub-folders that are gone count too: they took their size with them
+			for _, k := range p.dirs {
+				if !here[k.name] {
+					count(-k.total.size)
 				}
 			}
 		}
@@ -178,6 +191,34 @@ func compareScans(prev, cur *result) *comparison {
 			})
 		}
 	}
+	// Each change is pointed at once: a folder listed because its change is
+	// spread over its sub-folders hides those sub-folders that changed the same
+	// way, or Grew most would count that growth twice.
+	listed := map[string]int64{}
+	for _, d := range deltas {
+		listed[d.Cont+"\x00"+d.Path] = d.New - d.Old
+	}
+	under := func(d folderDelta) bool {
+		g := d.New - d.Old
+		for p := d.Path; p != ""; {
+			if i := strings.LastIndexByte(p, '/'); i >= 0 {
+				p = p[:i]
+			} else {
+				p = ""
+			}
+			if pg, ok := listed[d.Cont+"\x00"+p]; ok && (pg > 0) == (g > 0) {
+				return true
+			}
+		}
+		return false
+	}
+	kept := deltas[:0]
+	for _, d := range deltas {
+		if !under(d) {
+			kept = append(kept, d)
+		}
+	}
+	deltas = kept
 	top := func(list []changeItem, by func(changeItem) int64) []changeItem {
 		sort.Slice(list, func(i, j int) bool { return by(list[i]) > by(list[j]) })
 		if len(list) > 25 {
