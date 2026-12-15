@@ -194,20 +194,90 @@ func TestScanGoesOnPastRefusals(t *testing.T) {
 		t.Errorf("named refusal: %v", r.Meta["errorSamples"])
 	}
 
-	// Every container refuses: the scan fails, with the role hint.
+	// Every container refuses: they're still shown, as Storage Explorer lists
+	// them, each marked, and a note says why.
 	f2 := newFake(map[string][]*fakeBlob{"one": {blob("a", 1, now)}, "two": {blob("b", 2, now)}})
 	f2.forbidAll = true
-	srv := httptest.NewServer(f2)
+	ac2 := openFake(t, f2)
+	r2, folders := ac2.tree()
+	if num(r2.Meta["errors"]) != 2 || folders["/acct/one"] == nil || folders["/acct/two"] == nil {
+		t.Errorf("containers shown: %v errors, folders %v", r2.Meta["errors"], len(folders))
+	}
+	if note, _ := r2.Meta["accessNote"].(string); !strings.Contains(note, "Storage Blob Data Reader") {
+		t.Errorf("why nothing could be read: %q", note)
+	}
+}
+
+// An account that won't list its containers says how to go on: open a
+// container by name, which a role on that container alone allows.
+func TestListRefusedSaysWhatToDo(t *testing.T) {
+	now := time.Now()
+	f := newFake(map[string][]*fakeBlob{"mine": {blob("a.bin", 5, now)}})
+	f.listRefused = true
+	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	ac2 := startApp(t)
-	ac2.call("POST", "/api/signin", authSpec{Method: "sas", SAS: "sv=fake", Endpoint: srv.URL + "/acct"}, nil)
-	ac2.call("POST", "/api/connect", connectReq{}, nil)
+	ac := startApp(t)
+	ac.call("POST", "/api/signin", authSpec{Method: "sas", SAS: "sv=fake", Endpoint: srv.URL + "/acct"}, nil)
+	ac.call("POST", "/api/connect", connectReq{}, nil)
 	var msg string
 	for i := 0; i < 400 && msg == ""; i++ {
-		msg, _ = ac2.state()["scanErr"].(string)
+		msg, _ = ac.state()["scanErr"].(string)
 		time.Sleep(25 * time.Millisecond)
 	}
-	if !strings.Contains(msg, "Storage Blob Data Reader") {
-		t.Errorf("nothing readable: %q", msg)
+	if !strings.HasPrefix(msg, "This sign-in can't list the account's containers") || !strings.Contains(msg, "Storage Blob Data Reader") {
+		t.Errorf("message: %q", msg)
+	}
+	// Opening the container by name works.
+	ac.call("POST", "/api/connect", connectReq{Container: "mine"}, nil)
+	ac.waitScan()
+	if r, _ := ac.tree(); num(r.Meta["blobs"]) != 1 {
+		t.Errorf("the container by name: %v blobs", r.Meta["blobs"])
+	}
+}
+
+// A public container opens without signing in, read-only; a folder's SAS URL
+// opens at its folder.
+func TestPublicContainerAndFolderSAS(t *testing.T) {
+	now := time.Now()
+	f := newFake(map[string][]*fakeBlob{"pub": {blob("docs/a.txt", 3, now), blob("docs/sub/b.txt", 4, now), blob("other/c.txt", 5, now)}})
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	ac := startApp(t)
+	if code := ac.call("POST", "/api/signin", authSpec{Method: "anon", URL: srv.URL + "/acct/pub"}, nil); code != 200 {
+		t.Fatalf("signin: %d", code)
+	}
+	if code := ac.call("POST", "/api/connect", connectReq{}, nil); code != 200 {
+		t.Fatalf("connect: %d", code)
+	}
+	ac.waitScan()
+	r, _ := ac.tree()
+	conn := ac.state()["conn"].(map[string]any)
+	if num(r.Meta["blobs"]) != 3 || conn["anonymous"] != true || conn["container"] != "pub" {
+		t.Errorf("public container: %v blobs, conn %v", r.Meta["blobs"], conn)
+	}
+	var out map[string]any
+	if code := ac.call("POST", "/api/jobs", jobReq{Kind: "delete", Items: []opItem{{Cont: "pub", Path: "other/c.txt", Kind: "file", Size: 5}}}, &out); code != 403 {
+		t.Errorf("a delete on a public container: %d %v", code, out)
+	}
+	if code := ac.call("POST", "/api/edit", editSave{Cont: "pub", Path: "docs/a.txt", ETag: "x", Text: "y"}, &out); code != 403 {
+		t.Errorf("an edit on a public container: %d", code)
+	}
+	if len(blobsNamed(f, "pub", true)) != 3 {
+		t.Error("something changed")
+	}
+
+	_, _, _, cont, prefix, err := parseSAS("https://acc1.blob.core.windows.net/c1/data/2024?sv=2024&sr=d&sdd=2&sig=abc", "", "")
+	if err != nil || cont != "c1" || prefix != "data/2024/" {
+		t.Errorf("folder SAS: %q %q %v", cont, prefix, err)
+	}
+	if code := ac.call("POST", "/api/signin", authSpec{Method: "sas", SAS: srv.URL + "/acct/pub/docs?sv=fake&sr=d&sdd=1"}, nil); code != 200 {
+		t.Fatal(code)
+	}
+	ac.call("POST", "/api/connect", connectReq{}, nil)
+	ac.waitScan()
+	r, _ = ac.tree()
+	conn = ac.state()["conn"].(map[string]any)
+	if num(r.Meta["blobs"]) != 2 || conn["prefix"] != "docs/" {
+		t.Errorf("folder SAS scan: %v blobs, prefix %v", r.Meta["blobs"], conn["prefix"])
 	}
 }

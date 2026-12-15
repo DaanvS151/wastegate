@@ -80,8 +80,9 @@ type connection struct {
 	Container string           `json:"container"`
 	Prefix    string           `json:"prefix"`
 	Include   string           `json:"include"`
-	Fabric    *fabricTarget    `json:"fabric,omitempty"`  // a OneLake workspace or item
-	KeyAuth   bool             `json:"keyAuth,omitempty"` // data requests go with the account key (see keyFallback)
+	Fabric    *fabricTarget    `json:"fabric,omitempty"`    // a OneLake workspace or item
+	KeyAuth   bool             `json:"keyAuth,omitempty"`   // data requests go with the account key (see keyFallback)
+	Anonymous bool             `json:"anonymous,omitempty"` // a public container, read without signing in
 	client    *blobClient
 	fallback  *keyFallback // nil unless signed in with Entra ID to an account Resource Manager knows
 }
@@ -805,13 +806,22 @@ func (a *app) connect(req connectReq) error {
 			}
 		}
 	case "sas":
-		acct, base, s, cont, err := parseSAS(spec.SAS, firstNonEmpty(req.Account, spec.Account), spec.Endpoint)
+		acct, base, s, cont, prefix, err := parseSAS(spec.SAS, firstNonEmpty(req.Account, spec.Account), spec.Endpoint)
 		if err != nil {
 			return err
 		}
 		conn.Account, conn.Endpoint, sas = acct, base, s
 		if conn.Container == "" {
-			conn.Container = cont
+			conn.Container, conn.Prefix = cont, firstNonEmpty(conn.Prefix, prefix) // a folder's SAS opens at its folder
+		}
+	case "anon":
+		t, err := parseTarget(strings.TrimSpace(spec.URL))
+		if err != nil || t.container == "" {
+			return errors.New("enter the public container's address, e.g. https://account.blob.core.windows.net/container")
+		}
+		conn.Account, conn.Endpoint, conn.Anonymous = t.account, t.serviceURL, true
+		if conn.Container == "" {
+			conn.Container, conn.Prefix = t.container, firstNonEmpty(conn.Prefix, t.prefix)
 		}
 	case "key":
 		acct := firstNonEmpty(req.Account, spec.Account)
@@ -1042,8 +1052,13 @@ func (a *app) startScan(conn *connection) {
 			return
 		}
 		a.run = nil
+		kind := ""
 		if err != nil {
 			a.scanErr = explain(err).Error()
+			if errors.Is(err, errListRefused) {
+				kind = "list-refused"
+				a.scanErr = "This sign-in can't list the account's containers, but may still read one it was given access to: open it by name. " + a.scanErr
+			}
 			if statusOf(err) == 403 {
 				if why := conn.fallback.why(); why != nil {
 					a.scanErr = strings.TrimSuffix(a.scanErr, ".") + ". " + keyRefusal(why)
@@ -1060,7 +1075,7 @@ func (a *app) startScan(conn *connection) {
 				a.res.idx.close() // nothing reads the old tree once it is replaced
 			}
 			a.res = res
-			if a.cfg.settings().keepScans() && !res.partial {
+			if a.cfg.settings().keepScans() && !res.partial && res.accessNote == "" {
 				go func() { // in the background: the results show at once
 					a.mu.RLock()
 					var err error = errNoScan
@@ -1080,7 +1095,7 @@ func (a *app) startScan(conn *connection) {
 		}
 		scanErr := a.scanErr
 		a.mu.Unlock()
-		a.hub.send(map[string]any{"type": "scan", "phase": "done", "error": scanErr})
+		a.hub.send(map[string]any{"type": "scan", "phase": "done", "error": scanErr, "kind": kind})
 	}()
 }
 
@@ -1094,6 +1109,9 @@ func (a *app) scanAll(ctx context.Context, conn *connection, s *scanner) (*resul
 		for marker := ""; ; {
 			page, err := conn.client.listContainers(ctx, marker)
 			if err != nil {
+				if statusOf(err) == 403 {
+					return nil, fmt.Errorf("%w: %w", errListRefused, err)
+				}
 				return nil, err
 			}
 			s.reqs.Add(1)
@@ -1116,11 +1134,16 @@ func (a *app) scanAll(ctx context.Context, conn *connection, s *scanner) (*resul
 	if len(roots) > 0 {
 		s.run(ctx, roots, a.workers)
 	}
-	if n := int64(len(roots)); n > 0 && s.refusedRoots.Load() == n { // nothing could be read
+	// Nothing could be read: the containers are still shown, as Storage Explorer
+	// lists them, each marked, with why in a note.
+	accessNote := ""
+	if n := int64(len(roots)); n > 0 && s.refusedRoots.Load() == n {
 		s.mu.Lock()
-		err := s.refusal
+		accessNote = explain(s.refusal).Error()
 		s.mu.Unlock()
-		return nil, err
+		if why := conn.fallback.why(); why != nil {
+			accessNote = strings.TrimSuffix(accessNote, ".") + ". " + keyRefusal(why)
+		}
 	}
 	partial := false
 	if cause := context.Cause(ctx); cause != nil {
@@ -1143,7 +1166,7 @@ func (a *app) scanAll(ctx context.Context, conn *connection, s *scanner) (*resul
 		reqs: s.reqs.Load(), errs: s.errs.Load(), errMsgs: errMsgs, partial: partial,
 		include: conn.Include, topFiles: a.topFiles, hns: conn.HNS, dups: dups, dupTotals: dupTot,
 		moved: sinceCount{s.moved.Load(), s.movedBytes.Load()}, noVersions: conn.client.noVersions.Load(), throttles: throttleCount(conn.client),
-		dirEntries: s.dirEntries.Load(),
+		dirEntries: s.dirEntries.Load(), accessNote: accessNote,
 	}, nil
 }
 
@@ -1287,30 +1310,32 @@ func firstNonEmpty(s ...string) string {
 }
 
 // parseSAS accepts a SAS token, or a full SAS URL to an account or container.
-func parseSAS(s, account, endpoint string) (acct, base, sas, cont string, err error) {
+// parseSAS reads a SAS URL or token: the account, its endpoint, the token, and
+// the container and folder a SAS URL points at (a folder's SAS opens there).
+func parseSAS(s, account, endpoint string) (acct, base, sas, cont, prefix string, err error) {
 	s = strings.TrimSpace(s)
 	if strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://") {
 		u, perr := url.Parse(s)
 		if perr != nil {
-			return "", "", "", "", perr
+			return "", "", "", "", "", perr
 		}
 		t, perr := parseTarget(u.Scheme + "://" + u.Host + u.Path)
 		if perr != nil {
-			return "", "", "", "", perr
+			return "", "", "", "", "", perr
 		}
-		return t.account, t.serviceURL, u.RawQuery, t.container, nil
+		return t.account, t.serviceURL, u.RawQuery, t.container, t.prefix, nil
 	}
 	if account == "" && endpoint == "" {
-		return "", "", "", "", errors.New("enter the storage account name for this SAS token")
+		return "", "", "", "", "", errors.New("enter the storage account name for this SAS token")
 	}
 	if endpoint != "" {
 		t, perr := parseTarget(endpoint)
 		if perr != nil {
-			return "", "", "", "", perr
+			return "", "", "", "", "", perr
 		}
-		return t.account, t.serviceURL, strings.TrimPrefix(s, "?"), t.container, nil
+		return t.account, t.serviceURL, strings.TrimPrefix(s, "?"), t.container, t.prefix, nil
 	}
-	return account, "https://" + account + ".blob.core.windows.net/", strings.TrimPrefix(s, "?"), "", nil
+	return account, "https://" + account + ".blob.core.windows.net/", strings.TrimPrefix(s, "?"), "", "", nil
 }
 
 func contentDisposition(name string) string {

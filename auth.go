@@ -49,11 +49,12 @@ type authSpec struct {
 	SAS      string `json:"sas,omitempty"`
 	Conn     string `json:"conn,omitempty"`
 	Endpoint string `json:"endpoint,omitempty"` // custom blob endpoint, e.g. Azurite
+	URL      string `json:"url,omitempty"`      // a public container's address, for anonymous access
 }
 
 func (s authSpec) entra() bool {
 	switch s.Method {
-	case "key", "sas", "conn":
+	case "key", "sas", "conn", "anon":
 		return false
 	}
 	return true
@@ -64,7 +65,7 @@ var methodNames = map[string]string{
 	"sp": "Service principal (secret)", "cert": "Service principal (certificate)",
 	"mi": "Managed identity", "powershell": "Azure PowerShell", "azd": "Azure Developer CLI",
 	"env": "Environment variables", "default": "Automatic (DefaultAzureCredential)",
-	"key": "Account key", "sas": "SAS token", "conn": "Connection string",
+	"key": "Account key", "sas": "SAS token", "conn": "Connection string", "anon": "Public container (anonymous)",
 }
 
 // newCredential builds the Entra ID credential for a spec. prompt shows a device code.

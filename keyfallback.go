@@ -112,6 +112,9 @@ func (k *keyFallback) why() error {
 
 var errKeyAccessOff = errors.New("the account turns key access off")
 
+// errListRefused marks a scan that couldn't list the account's containers.
+var errListRefused = errors.New("the account refused to list its containers")
+
 // keyRefusal says, for a refused scan, why the account key couldn't stand in.
 func keyRefusal(why error) string {
 	switch {

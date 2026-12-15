@@ -332,12 +332,13 @@ func runReport(argv []string) error {
 		switch spec.Method {
 		case "sas":
 			var cont string
-			t.account, t.serviceURL, sas, cont, err = parseSAS(o.sas, t.account, t.serviceURL)
+			var prefix string
+			t.account, t.serviceURL, sas, cont, prefix, err = parseSAS(o.sas, t.account, t.serviceURL)
 			if err != nil {
 				return err
 			}
-			if t.container == "" {
-				t.container = cont
+			if t.container == "" { // a folder's SAS opens at its folder
+				t.container, t.prefix = cont, firstNonEmpty(t.prefix, prefix)
 			}
 		case "key":
 			if auth, err = newSharedKeyPolicy(t.account, o.key); err != nil {
