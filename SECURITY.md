@@ -16,7 +16,7 @@ You'll get a reply as soon as possible. Once the issue is confirmed, a fix is re
 
 - **The local server.** It listens on 127.0.0.1 only, and every request needs the per-launch token (an HttpOnly, SameSite=Strict cookie). Requests with a foreign `Host` or `Origin` are refused, against DNS rebinding and cross-site requests. A way around any of this is a vulnerability.
 - **Credentials.** Keys, SAS tokens, connection strings, client secrets and Entra ID tokens must stay in memory and never reach disk, logs, saved scans, reports or the action log.
-- **Changes to Azure.** Anything that changes or deletes data without the confirmation the interface shows, or acts beyond what it listed.
+- **Changes to Azure.** Anything that changes or deletes data without the confirmation the interface shows, acts beyond what it listed, goes unrecorded in the action log, or gets past read-only mode (`--read-only`).
 - **Downloads and reports.** Writing outside the chosen folder, whatever the blob names contain; script injection through blob names, metadata or file contents in the app or an HTML report.
 - **The installer.** `install.ps1` must change nothing unless every download matches the release's `SHA256SUMS`.
 

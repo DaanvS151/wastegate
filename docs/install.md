@@ -1,6 +1,6 @@
 # Installing and running
 
-[README](../README.md) · [Installing and running](install.md) · [Using Wastegate](guide.md) · [Sign-in and permissions](sign-in.md) · [How it works](how-it-works.md)
+[README](../README.md) · [Installing and running](install.md) · [Using Wastegate](guide.md) · [Sign-in and permissions](sign-in.md) · [How it works](how-it-works.md) · [Privacy](privacy.md)
 
 ## Install
 
@@ -35,6 +35,19 @@ For scripted installs, these environment variables set options. With the `[scrip
 | `WASTEGATE_NO_SHORTCUTS`, `WASTEGATE_NO_PATH`, `WASTEGATE_NO_LAUNCH` | skip the shortcuts, the PATH entry, or starting Wastegate |
 
 The command needs this repository's `install.ps1` and its latest release to be public.
+
+**A fixed version:** to install exactly one release, take the installer from that release's tag and the files from that release:
+
+```powershell
+$env:WASTEGATE_SOURCE = 'https://github.com/DaanvS151/wastegate/releases/download/v0.6.0'
+irm https://raw.githubusercontent.com/DaanvS151/wastegate/v0.6.0/install.ps1 | iex
+```
+
+**Checking a download:** every release lists the SHA-256 of its files in `SHA256SUMS`. Releases after 0.6.0 also carry a signed build provenance, which shows the files were built from this repository by its release workflow:
+
+```powershell
+gh attestation verify .\Wastegate.exe --repo DaanvS151/wastegate
+```
 
 ### Linux and macOS
 
