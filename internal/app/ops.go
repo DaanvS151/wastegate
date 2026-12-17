@@ -1036,6 +1036,7 @@ func (a *app) apiProps(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"url": c.BlobURL(cont, p)}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	// Requests run at once and fill out as they answer: every write takes mu.
 	put := func(k string, v any) { mu.Lock(); out[k] = v; mu.Unlock() }
 	try := func(k string, fn func() (any, error)) {
 		wg.Add(1)
@@ -1056,7 +1057,9 @@ func (a *app) apiProps(w http.ResponseWriter, r *http.Request) {
 			fail(w, 502, err)
 			return
 		}
-		out["headers"], out["metadata"] = splitHeaders(h)
+		hdrs, meta := splitHeaders(h)
+		put("headers", hdrs)
+		put("metadata", meta)
 		try("tags", func() (any, error) { return c.blobTags(ctx, cont, p) })
 		try("versions", func() (any, error) {
 			vs, err := c.versions(ctx, cont, p)
@@ -1096,10 +1099,13 @@ func (a *app) apiProps(w http.ResponseWriter, r *http.Request) {
 			try("acl", func() (any, error) { return aclOf(c.accessControl(ctx, cont, "")) })
 		}
 	case "account":
-		out["url"] = c.base
+		put("url", c.base)
 		a.mu.RLock()
-		out["info"], out["svc"], out["sku"], out["kind"], out["hns"] = conn.Info, conn.Svc, conn.SKU, conn.Kind, conn.HNS
+		acct := map[string]any{"info": conn.Info, "svc": conn.Svc, "sku": conn.SKU, "kind": conn.Kind, "hns": conn.HNS}
 		a.mu.RUnlock()
+		for k, v := range acct {
+			put(k, v)
+		}
 		if arm := a.armOf(conn); arm != nil {
 			try("capacity", func() (any, error) { return arm.capacity(ctx, conn.Info.ID) })
 		}
@@ -1108,9 +1114,9 @@ func (a *app) apiProps(w http.ResponseWriter, r *http.Request) {
 	if res != nil && kind != "file" {
 		a.mu.RLock()
 		if n, fi := find(res.root, cont, p); n != nil && fi < 0 {
-			out["summary"] = summarize(n)
+			put("summary", summarize(n))
 		} else if kind == "account" {
-			out["summary"] = summarize(res.root)
+			put("summary", summarize(res.root))
 		}
 		a.mu.RUnlock()
 	}

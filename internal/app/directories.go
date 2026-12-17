@@ -270,7 +270,8 @@ func (a *app) directories() []directory {
 // reaches, a few directories at a time. dirs is nil when that's one directory.
 // Only the signed-in directory failing, with nothing found elsewhere, is an
 // error. progress, when set, gets what's listed so far after each directory:
-// directories still being listed say "loading".
+// directories still being listed say "loading". It's called one report at a
+// time, in order, so a later report never lands before an earlier one.
 func (a *app) listEverywhere(ctx context.Context, arm *armClient, spec authSpec, home string, progress func([]accountInfo, []directory)) ([]accountInfo, []directory, error) {
 	var dirs []directory
 	if spec.everyDirectory() {
@@ -356,10 +357,13 @@ func (a *app) listEverywhere(ctx context.Context, arm *armClient, spec authSpec,
 		}
 		return list, out, nil
 	}
+	var tellMu sync.Mutex
 	tell := func() {
 		if progress == nil {
 			return
 		}
+		tellMu.Lock()
+		defer tellMu.Unlock()
 		mu.Lock()
 		l, d, err := merge()
 		mu.Unlock()

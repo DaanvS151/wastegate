@@ -1910,9 +1910,7 @@ func TestOneLake(t *testing.T) {
 	lake := httptest.NewServer(f)
 	defer lake.Close()
 
-	var paths []string
 	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path)
 		if r.Header.Get("Authorization") != "Bearer fake-token" {
 			http.Error(w, "no token", http.StatusUnauthorized)
 			return
