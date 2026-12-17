@@ -294,7 +294,16 @@ func (a *app) apiJobStart(w http.ResponseWriter, r *http.Request) {
 	case "delete":
 		title := "Delete " + what
 		rec := a.beginAction(conn, action{Kind: "delete", Title: title, Items: req.Items, Baseline: a.baselineOf(conn)})
-		j = a.jobs.startWith("delete", title, total, bytes, rec, func(ctx context.Context, j *job) error { return a.runDelete(ctx, j, conn, req.Items, rec) })
+		// The review was of the tree: what changed after it was listed isn't deleted.
+		var asOf func(cont, name string) time.Time
+		a.mu.RLock()
+		if a.res != nil {
+			asOf = a.res.reviewedAsOf(conn.client)
+		}
+		a.mu.RUnlock()
+		j = a.jobs.startWith("delete", title, total, bytes, rec, func(ctx context.Context, j *job) error {
+			return a.runDelete(ctx, j, conn, req.Items, rec, asOf)
+		})
 	case "tier":
 		t := strings.ToLower(req.Tier)
 		if t != "" {
@@ -453,6 +462,7 @@ func (a *app) rescan(ctx context.Context, cont, p string, shallow bool) error {
 	defer cancel(nil)
 	s := newScanner(conn.client, res.include, res.topFiles, res.started.Unix(), cancel)
 	s.shallow = shallow
+	listedAt := time.Now()
 	s.idx = res.idx
 	s.run(sctx, []*node{fresh}, a.workers)
 	gone := false
@@ -477,6 +487,15 @@ func (a *app) rescan(ctx context.Context, cont, p string, shallow bool) error {
 				n2.adopt(fresh)
 			}
 		}
+		if res.relisted == nil {
+			res.relisted = map[string]relist{}
+		}
+		x := res.relisted[cont+"/"+p]
+		x.own = listedAt
+		if !shallow {
+			x.all = listedAt
+		}
+		res.relisted[cont+"/"+p] = x
 		a.rev++
 		res.rev = a.rev
 		res.dupsStale = true
@@ -489,17 +508,114 @@ func (a *app) rescan(ctx context.Context, cont, p string, shallow bool) error {
 
 // ---------- delete ----------
 
-func (a *app) runDelete(ctx context.Context, j *job, conn *connection, items []opItem, rec *actionRec) error {
+// runDelete deletes what was reviewed: asOf gives, for each blob, when the tree
+// it was reviewed on listed it. A blob added or changed after that wasn't in
+// the review, so it's left as it is, and a container or Data Lake folder
+// holding one isn't deleted whole. The delete requests carry the time too, so
+// Azure refuses even a change made a moment before.
+func (a *app) runDelete(ctx context.Context, j *job, conn *connection, items []opItem, rec *actionRec, asOf func(cont, name string) time.Time) error {
 	c := conn.client
 	p := newPool(32)
 	var ch treeChange
 	var mu sync.Mutex
+	var left leftAlone
+	defer left.say(j, "since the scan")
+	bound := func(cont, name string) time.Time {
+		if asOf == nil {
+			return time.Time{}
+		}
+		return asOf(cont, name)
+	}
+	newer := func(cont string, b *listing.Blob) bool {
+		t := bound(cont, b.Name)
+		return !t.IsZero() && b.Modified > t.Unix()
+	}
+	// changedIn counts blobs under a prefix added or changed since the scan: it
+	// stops at the first.
+	changedIn := func(cont, prefix string) (bool, error) {
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var found atomic.Bool
+		var ferr error
+		var fmu sync.Mutex
+		c.walk(cctx, "", 16, []*walkTask{{cont: cont, prefix: prefix}}, walkFns{
+			page: func(t *walkTask, pg *listing.Page) {
+				for i := range pg.Blobs {
+					if !pg.Blobs[i].IsDir && newer(cont, &pg.Blobs[i]) {
+						found.Store(true)
+						cancel()
+						return
+					}
+				}
+			},
+			fail: func(t *walkTask, err error) {
+				fmu.Lock()
+				if ferr == nil && !found.Load() {
+					ferr = err
+				}
+				fmu.Unlock()
+			},
+		}, nil)
+		if found.Load() {
+			return true, nil
+		}
+		return false, ferr
+	}
+	deleteOne := func(cont string, b listing.Blob, failed *atomic.Int64, kept *atomic.Int64) {
+		if newer(cont, &b) {
+			j.skip(b.Size)
+			left.add(cont + "/" + b.Name)
+			kept.Add(1)
+			return
+		}
+		p.Go(ctx, func() {
+			did, gone, err := c.deleteBlobID(ctx, cont, b.Name, "", bound(cont, b.Name))
+			if statusOf(err) == 412 { // changed a moment ago
+				j.skip(b.Size)
+				left.add(cont + "/" + b.Name)
+				kept.Add(1)
+				return
+			}
+			if err != nil {
+				failed.Add(1)
+				j.failOne(b.Name, err)
+				return
+			}
+			if gone {
+				rec.record(change{Cont: cont, Name: b.Name, Size: b.Size, DeletionID: did})
+			}
+			j.add(1, b.Size)
+		})
+	}
+	// eachBlob deletes the blobs under a prefix one by one, leaving newer ones.
+	eachBlob := func(it opItem) (failed, kept int64) {
+		var f, k atomic.Int64
+		c.walk(ctx, "", 16, []*walkTask{{cont: it.Cont, prefix: it.prefix()}}, walkFns{
+			page: func(t *walkTask, pg *listing.Page) {
+				for _, b := range pg.Blobs {
+					if !b.IsDir {
+						deleteOne(it.Cont, b, &f, &k)
+					}
+				}
+			},
+			fail: func(t *walkTask, err error) { f.Add(1); j.failOne(t.prefix, err) },
+		}, nil)
+		p.Wait()
+		return f.Load(), k.Load()
+	}
 	for _, it := range items {
 		if ctx.Err() != nil {
 			break
 		}
 		switch it.Kind {
 		case "container":
+			if changed, err := changedIn(it.Cont, ""); err != nil || changed {
+				if err == nil {
+					err = errors.New("blobs were added or changed in it since the scan: scan again to review them before deleting the container")
+				}
+				j.failOne(it.Cont, err)
+				continue
+			}
 			if err := c.deleteContainer(ctx, it.Cont); err != nil {
 				j.failOne(it.Cont, err)
 				continue
@@ -509,60 +625,38 @@ func (a *app) runDelete(ctx context.Context, j *job, conn *connection, items []o
 			ch.remove = append(ch.remove, opItem{Cont: it.Cont, Kind: "container"})
 		case "folder":
 			if conn.HNS {
-				did, err := c.deleteDir(ctx, it.Cont, it.Path)
+				// One recursive call deletes everything in the folder: only when
+				// nothing in it is newer than the review.
+				changed, err := changedIn(it.Cont, it.prefix())
 				if err != nil {
 					j.failOne(it.Path, err)
 					ch.deep = append(ch.deep, it)
 					continue
 				}
-				rec.record(change{Cont: it.Cont, Name: it.Path, Kind: "dir", Size: it.Size, DeletionID: did})
-				j.add(max(it.Count, 1), it.Size)
-				ch.remove = append(ch.remove, it)
-				continue
-			}
-			var failed atomic.Int64
-			c.walk(ctx, "", 16, []*walkTask{{cont: it.Cont, prefix: it.prefix()}}, walkFns{
-				page: func(t *walkTask, pg *listing.Page) {
-					for _, b := range pg.Blobs {
-						if b.IsDir {
-							continue
-						}
-						p.Go(ctx, func() {
-							did, gone, err := c.deleteBlobID(ctx, it.Cont, b.Name, "")
-							if err != nil {
-								failed.Add(1)
-								j.failOne(b.Name, err)
-								return
-							}
-							if gone {
-								rec.record(change{Cont: it.Cont, Name: b.Name, Size: b.Size, DeletionID: did})
-							}
-							j.add(1, b.Size)
-						})
+				if !changed {
+					did, err := c.deleteDir(ctx, it.Cont, it.Path)
+					if err != nil {
+						j.failOne(it.Path, err)
+						ch.deep = append(ch.deep, it)
+						continue
 					}
-				},
-				fail: func(t *walkTask, err error) { failed.Add(1); j.failOne(t.prefix, err) },
-			}, nil)
-			p.Wait()
+					rec.record(change{Cont: it.Cont, Name: it.Path, Kind: "dir", Size: it.Size, DeletionID: did})
+					j.add(max(it.Count, 1), it.Size)
+					ch.remove = append(ch.remove, it)
+					continue
+				}
+			}
+			failed, kept := eachBlob(it)
 			mu.Lock()
-			if failed.Load() > 0 {
+			if failed > 0 || kept > 0 {
 				ch.deep = append(ch.deep, it)
 			} else {
 				ch.remove = append(ch.remove, it)
 			}
 			mu.Unlock()
 		default: // file
-			p.Go(ctx, func() {
-				did, gone, err := c.deleteBlobID(ctx, it.Cont, it.Path, "")
-				if err != nil {
-					j.failOne(it.Path, err)
-					return
-				}
-				if gone {
-					rec.record(change{Cont: it.Cont, Name: it.Path, Size: it.Size, DeletionID: did})
-				}
-				j.add(1, it.Size)
-			})
+			var f, k atomic.Int64
+			deleteOne(it.Cont, listing.Blob{Name: it.Path, Size: it.Size}, &f, &k)
 			mu.Lock()
 			ch.shallow = append(ch.shallow, parentOf(it))
 			mu.Unlock()

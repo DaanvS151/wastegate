@@ -1023,7 +1023,7 @@ func (a *app) undoUpload(ctx context.Context, j *job, conn *connection, act acti
 				}
 				etag = h.Get("ETag")
 			}
-			did, gone, err := c.deleteBlobID(ctx, x.Cont, x.Name, etag)
+			did, gone, err := c.deleteBlobID(ctx, x.Cont, x.Name, etag, time.Time{})
 			switch {
 			case statusOf(err) == 412:
 				j.skip(x.Size)

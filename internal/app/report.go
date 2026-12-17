@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,15 +33,16 @@ type result struct {
 	dups       []*dupGroup
 	dupTotals  dupTotals
 	dupsStale  bool
-	rev        int          // bumped on every change to the tree
-	idx        *blobIndex   // every blob listed, for search; nil in reports
-	moved      sinceCount   // current blobs modified while the scan ran
-	noVersions bool         // the account can't list versions (Data Lake)
-	access     bool         // blobs carried last access times: Hot data is aged by last use
-	accessNote string       // set when no container could be read: why
-	dirEntries int64        // directory entries listed (Data Lake)
-	throttles  int          // times Azure answered "too busy" during the scan
-	diag       *diagnostics // computed on request, for diagRev
+	rev        int               // bumped on every change to the tree
+	idx        *blobIndex        // every blob listed, for search; nil in reports
+	moved      sinceCount        // current blobs modified while the scan ran
+	noVersions bool              // the account can't list versions (Data Lake)
+	access     bool              // blobs carried last access times: Hot data is aged by last use
+	accessNote string            // set when no container could be read: why
+	relisted   map[string]relist // container/folder → when it was listed again after the scan
+	dirEntries int64             // directory entries listed (Data Lake)
+	throttles  int               // times Azure answered "too busy" during the scan
+	diag       *diagnostics      // computed on request, for diagRev
 	diagRev    int
 	savedStamp string // set when the scan is saved on disk, or was loaded from there
 	fromDisk   bool   // opened from a saved scan, not listed now
@@ -251,4 +253,40 @@ func writeNode(w *bufio.Writer, n *node, threshold int64, prune bool) {
 		}
 	}
 	w.WriteString("]}")
+}
+
+// relist is when a folder was listed again after the scan (after the app's own
+// uploads and edits, say): own is its own blobs, all is everything under it.
+type relist struct{ own, all time.Time }
+
+// reviewedAsOf returns, for a blob, the time the tree's knowledge of it dates
+// from, on Azure's clock: when the scan started, or later when its folder was
+// listed again. A blob modified after that wasn't seen. Zero when unknown.
+// Call with the app's lock held: what it returns may be used without.
+func (r *result) reviewedAsOf(c *blobClient) func(cont, name string) time.Time {
+	start, re := r.started, maps.Clone(r.relisted)
+	return func(cont, name string) time.Time {
+		if start.IsZero() {
+			return time.Time{}
+		}
+		t, dir := start, name
+		for own := true; ; own = false {
+			if i := strings.LastIndexByte(dir, '/'); i >= 0 {
+				dir = dir[:i]
+			} else {
+				dir = ""
+			}
+			if x, ok := re[cont+"/"+dir]; ok {
+				if x.all.After(t) {
+					t = x.all
+				}
+				if own && x.own.After(t) {
+					t = x.own
+				}
+			}
+			if dir == "" {
+				return c.azureTime(t)
+			}
+		}
+	}
 }

@@ -112,7 +112,7 @@ func blobsNamed(f *fakeAccount, cont string, live bool) map[string]*fakeBlob {
 }
 
 func TestActionLogDeleteAndRestore(t *testing.T) {
-	now := time.Now()
+	now := time.Now().Add(-time.Minute) // before the scan: deletes leave what changed after it
 	mk := func(n string, size int64) *fakeBlob {
 		return &fakeBlob{name: n, size: size, tier: "Hot", btype: "BlockBlob", mod: now, created: now}
 	}
@@ -184,7 +184,7 @@ func TestActionLogDeleteAndRestore(t *testing.T) {
 }
 
 func TestActionLogDataLakeRestore(t *testing.T) {
-	now := time.Now()
+	now := time.Now().Add(-time.Minute) // before the scan: deletes leave what changed after it
 	f := newFake(map[string][]*fakeBlob{"lake": {
 		{name: "d/f1.parquet", size: 100, tier: "Hot", btype: "BlockBlob", mod: now, created: now},
 		{name: "d/f2.parquet", size: 200, tier: "Hot", btype: "BlockBlob", mod: now, created: now},
@@ -489,5 +489,87 @@ func TestActionIDsUnique(t *testing.T) {
 			seen[r.id()] = true
 			r.finish(nil)
 		}
+	}
+}
+
+// A delete removes what was reviewed: blobs added or changed after the scan
+// stay, a Data Lake folder holding one isn't deleted whole, and a container
+// holding one isn't deleted at all.
+func TestDeleteLeavesWhatChangedSinceTheScan(t *testing.T) {
+	for _, hns := range []bool{false, true} {
+		t.Run(map[bool]string{false: "flat", true: "data lake"}[hns], func(t *testing.T) {
+			old := time.Now().Add(-48 * time.Hour)
+			f := newFake(map[string][]*fakeBlob{
+				"c":    {blob("logs/a.txt", 10, old), blob("logs/b.txt", 20, old), blob("logs/c.txt", 30, old)},
+				"keep": {blob("x.txt", 5, old)},
+			})
+			f.hns, f.softDelete = hns, true
+			ac := openFake(t, f)
+			// After the scan: one blob changes, one arrives, and the other container gets one.
+			f.mu.Lock()
+			_, b := f.findLive("c", "logs/b.txt")
+			b.mod = time.Now().Add(time.Minute)
+			f.insert("c", blob("logs/new.txt", 40, time.Now().Add(time.Minute)))
+			f.insert("keep", blob("late.txt", 7, time.Now().Add(time.Minute)))
+			f.mu.Unlock()
+			j := ac.job(jobReq{Kind: "delete", Items: []opItem{{Cont: "c", Path: "logs", Kind: "folder", Size: 60, Count: 3}, {Cont: "keep", Kind: "container", Size: 5, Count: 1}}})
+			live := blobsNamed(f, "c", true)
+			if live["logs/a.txt"] != nil || live["logs/c.txt"] != nil || live["logs/b.txt"] == nil || live["logs/new.txt"] == nil {
+				t.Errorf("folder: left %v", keysOf(live))
+			}
+			if !strings.Contains(fmt.Sprint(j["message"]), "changed since the scan") {
+				t.Errorf("message: %v", j["message"])
+			}
+			if len(blobsNamed(f, "keep", true)) != 2 || !strings.Contains(fmt.Sprint(j["errors"]), "scan again") {
+				t.Errorf("container: %v, errors %v", keysOf(blobsNamed(f, "keep", true)), j["errors"])
+			}
+		})
+	}
+}
+
+func keysOf[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+// The limit is on Azure's clock, not the PC's, and moves on for folders the app
+// listed again after its own uploads: those it can delete.
+func TestDeleteAfterScanClockAndOwnUploads(t *testing.T) {
+	behind := -time.Hour // Azure's clock runs an hour behind this PC
+	azureNow := func() time.Time { return time.Now().Add(behind) }
+	f := newFake(map[string][]*fakeBlob{"c": {blob("logs/a.txt", 10, azureNow().Add(-48*time.Hour)), blob("mine/old.txt", 3, azureNow().Add(-48*time.Hour))}})
+	f.clock, f.softDelete = behind, true
+	ac := openFake(t, f)
+	f.mu.Lock()
+	f.insert("c", blob("logs/late.txt", 5, azureNow().Add(time.Minute))) // someone else's, after the scan
+	f.mu.Unlock()
+	// The app's own upload, then its folder listed again.
+	req, _ := http.NewRequest("POST", ac.base+"/api/upload?cont=c&batch=b&path=mine/up.txt", strings.NewReader("mine"))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := ac.c.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("upload: %v %v", err, resp)
+	}
+	resp.Body.Close()
+	ac.call("POST", "/api/upload/done", map[string]any{"batch": "b", "cont": "c", "folder": "mine", "files": 1, "bytes": 4}, nil)
+	for i := 0; ; i++ {
+		ac.a.mu.RLock()
+		_, ok := ac.a.res.relisted["c/mine"]
+		ac.a.mu.RUnlock()
+		if ok {
+			break
+		}
+		if i == 500 {
+			t.Fatal("the upload's folder wasn't listed again")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	j := ac.job(jobReq{Kind: "delete", Items: []opItem{{Cont: "c", Path: "logs", Kind: "folder", Size: 10, Count: 1}, {Cont: "c", Path: "mine/up.txt", Kind: "file", Size: 4}}})
+	live := blobsNamed(f, "c", true)
+	if live["logs/a.txt"] != nil || live["logs/late.txt"] == nil || live["mine/up.txt"] != nil {
+		t.Errorf("left %v; job %v", keysOf(live), j)
 	}
 }

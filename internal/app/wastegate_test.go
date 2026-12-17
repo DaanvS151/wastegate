@@ -170,6 +170,7 @@ type fakeAccount struct {
 	listRefused    bool              // the account refuses to list its containers
 	keyOff         bool              // the account turns key access off: Shared Key requests are refused
 	failTier       string            // the next tier change of this blob fails, once
+	clock          time.Duration     // the service's clock runs this far ahead of the PC's (behind when negative)
 	keyReqs        atomic.Int64      // requests signed with the account key
 	hns            bool              // with softDelete: deletes answer a deletion ID, as Data Lake does
 	goneConts      map[string][]*fakeBlob
@@ -226,6 +227,9 @@ func (f *fakeAccount) find(cont, name string) (int, *fakeBlob) {
 
 func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.reqs.Add(1)
+	if f.clock != 0 {
+		w.Header().Set("Date", time.Now().Add(f.clock).UTC().Format(http.TimeFormat))
+	}
 	cur := f.inflight.Add(1)
 	defer f.inflight.Add(-1)
 	for m := f.maxInflight.Load(); cur > m && !f.maxInflight.CompareAndSwap(m, cur); m = f.maxInflight.Load() {
@@ -429,7 +433,7 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			b.etag++
 		}
-		b.data, b.size, b.mod, b.btype = data, int64(len(data)), time.Now(), "BlockBlob"
+		b.data, b.size, b.mod, b.btype = data, int64(len(data)), time.Now().Add(f.clock), "BlockBlob"
 		b.ctype, b.tier = r.Header.Get("x-ms-blob-content-type"), r.Header.Get("x-ms-access-tier")
 		b.md5, _ = base64.StdEncoding.DecodeString(r.Header.Get("x-ms-blob-content-md5"))
 		w.Header().Set("ETag", etagOf(b))
@@ -453,7 +457,7 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			b.etag++
 		}
-		b.data, b.size, b.mod, b.btype = data, int64(len(data)), time.Now(), r.Header.Get("x-ms-blob-type")
+		b.data, b.size, b.mod, b.btype = data, int64(len(data)), time.Now().Add(f.clock), r.Header.Get("x-ms-blob-type")
 		b.ctype = r.Header.Get("x-ms-blob-content-type")
 		b.tier = r.Header.Get("x-ms-access-tier")
 		if m := r.Header.Get("x-ms-blob-content-md5"); m != "" {
@@ -501,6 +505,10 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodDelete:
 		if m := r.Header.Get("If-Match"); m != "" && m != etagOf(b) {
+			fakeError(w, 412, "ConditionNotMet")
+			return
+		}
+		if t, err := http.ParseTime(r.Header.Get("If-Unmodified-Since")); err == nil && b.mod.Truncate(time.Second).After(t) {
 			fakeError(w, 412, "ConditionNotMet")
 			return
 		}
@@ -698,7 +706,7 @@ func (f *fakeAccount) list(w http.ResponseWriter, cont string, blobs []*fakeBlob
 func sampleData() map[string][]*fakeBlob {
 	r := rand.New(rand.NewSource(42))
 	d := map[string][]*fakeBlob{}
-	now := time.Now()
+	now := time.Now().Add(-time.Minute) // before the scan: deletes leave what changed after it
 	add := func(c, name string, size int64, tier string, mod time.Time) *fakeBlob {
 		b := &fakeBlob{name: name, size: size, tier: tier, mod: mod, created: mod.Add(-time.Hour), btype: "BlockBlob", ctype: "application/octet-stream"}
 		d[c] = append(d[c], b)

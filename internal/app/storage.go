@@ -48,6 +48,34 @@ type blobClient struct {
 
 	oneLake bool            // Microsoft Fabric OneLake: folders list through DFS
 	skip    map[string]bool // container/prefix/ of folders not to list (OneLake shortcuts)
+
+	// skew is Azure's clock minus this PC's, in milliseconds, from responses'
+	// Date. Date is in whole seconds and stamped before the response arrives,
+	// so each reading errs early; the latest of them is kept (until the PC's
+	// clock jumps), and times converted with it are never later than Azure's.
+	skew      atomic.Int64
+	clockSeen atomic.Bool
+}
+
+// noteClock takes a reading of Azure's clock from a response's Date.
+func (c *blobClient) noteClock(date string) {
+	t, err := http.ParseTime(date)
+	if err != nil {
+		return
+	}
+	s := t.Sub(time.Now()).Milliseconds()
+	if old := c.skew.Load(); !c.clockSeen.Load() || s > old || s < old-5000 {
+		c.skew.Store(s)
+		c.clockSeen.Store(true)
+	}
+}
+
+// azureTime converts a time on this PC's clock to Azure's.
+func (c *blobClient) azureTime(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return t.Add(time.Duration(c.skew.Load()) * time.Millisecond)
 }
 
 // retryDelay is the first wait before a request is tried again; walkRetry is
@@ -166,6 +194,7 @@ func (c *blobClient) do(ctx context.Context, method, u string, hdr map[string]st
 	if err != nil {
 		return nil, err
 	}
+	c.noteClock(resp.Header.Get("Date"))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		defer resp.Body.Close()
 		return nil, runtime.NewResponseError(resp)
@@ -564,10 +593,16 @@ func (c *blobClient) accessControl(ctx context.Context, cont, path string) (http
 // deleteBlobID deletes a blob with its snapshots; with ifMatch, only while its
 // ETag is that. gone says it was there to delete; deletionID is what a Data Lake
 // account with soft delete answers, to restore it by (empty elsewhere).
-func (c *blobClient) deleteBlobID(ctx context.Context, cont, name, ifMatch string) (deletionID string, gone bool, err error) {
+//
+// With since, the blob is deleted only if it hasn't changed after that time
+// (the scan the delete was reviewed on): Azure answers 412 otherwise.
+func (c *blobClient) deleteBlobID(ctx context.Context, cont, name, ifMatch string, since time.Time) (deletionID string, gone bool, err error) {
 	hdr := map[string]string{"x-ms-delete-snapshots": "include"}
 	if ifMatch != "" {
 		hdr["If-Match"] = ifMatch
+	}
+	if !since.IsZero() {
+		hdr["If-Unmodified-Since"] = since.UTC().Format(http.TimeFormat)
 	}
 	resp, err := c.do(ctx, http.MethodDelete, c.urlFor(c.base, cont, name, nil), hdr)
 	switch s := statusOf(err); {

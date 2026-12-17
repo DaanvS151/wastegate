@@ -424,6 +424,7 @@ func TestUIWhatChanged(t *testing.T) {
 	// A folder in the list opens it in the explorer.
 	u.eval(`[...document.querySelectorAll('#card-changes [data-cf^="g"]')].find(e => e.textContent.includes("c/data")).click()`)
 	u.do(chromedp.WaitVisible(chromedp.CSS(`#tabs [data-tab="explorer"].on`)))
+	u.until(`document.querySelector("#tree .row.sel .tx")?.textContent === "data"`)
 	if sel := u.text("#tree .row.sel .tx"); sel != "data" {
 		t.Errorf("selected in the explorer: %q", sel)
 	}
