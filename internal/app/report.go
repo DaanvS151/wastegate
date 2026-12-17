@@ -48,9 +48,32 @@ type result struct {
 	fromDisk   bool   // opened from a saved scan, not listed now
 }
 
+// newNonce returns a fresh nonce for a page's scripts.
+func newNonce() string {
+	b := make([]byte, 18)
+	cryptoRand(b)
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+// livePolicy is the app page's Content-Security-Policy. Its own scripts carry
+// the nonce, new for every response: markup that got in any other way, a blob
+// name say, can't run script.
+func livePolicy(nonce string) string {
+	return "default-src 'self'; script-src 'nonce-" + nonce + "'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; " +
+		"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+}
+
+// reportPolicy is a report's, carried in the file: as for the app, and a
+// report reaches nothing outside itself.
+func reportPolicy(nonce string) string {
+	return "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'unsafe-inline'; img-src data: blob:; " +
+		"object-src 'none'; base-uri 'none'; form-action 'none'"
+}
+
 // uiPage renders the app shell with its CSS and scripts inlined, and the given
-// boot data (live: settings; static report: everything).
-func uiPage(boot func(w *bufio.Writer)) func(w io.Writer) error {
+// boot data (live: settings; static report: everything). Its scripts carry
+// nonce; a report, with no server to send the policy, carries it in a meta tag.
+func uiPage(nonce string, report bool, boot func(w *bufio.Writer)) func(w io.Writer) error {
 	return func(out io.Writer) error {
 		read := func(name string) string {
 			b, err := web.Files.ReadFile(name)
@@ -64,6 +87,10 @@ func uiPage(boot func(w *bufio.Writer)) func(w io.Writer) error {
 		}
 		css := strings.NewReplacer("__LOGO_URL__", dataURL("logo.webp", "image/webp"), "__LOGO_LG_URL__", dataURL("logo-lg.webp", "image/webp")).Replace(read("app.css"))
 		page := read("index.html")
+		page = strings.ReplaceAll(page, "<script>", `<script nonce="`+nonce+`">`)
+		if report {
+			page = strings.Replace(page, `<meta charset="utf-8">`, `<meta charset="utf-8">`+"\n"+`<meta http-equiv="Content-Security-Policy" content="`+reportPolicy(nonce)+`">`, 1)
+		}
 		page = strings.Replace(page, "__MARK_URL__", dataURL("mark.png", "image/png"), 1)
 		page = strings.Replace(page, "/*__CSS__*/", css, 1)
 		before, after, _ := strings.Cut(page, "/*__BOOT__*/null")

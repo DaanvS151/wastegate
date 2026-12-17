@@ -417,7 +417,7 @@ func runReport(argv []string) error {
 		res.writeData(bw, o.maxNodes, extra)
 		err = bw.Flush()
 	} else {
-		err = uiPage(func(b *bufio.Writer) { res.writeData(b, o.maxNodes, extra) })(f)
+		err = uiPage(newNonce(), true, func(b *bufio.Writer) { res.writeData(b, o.maxNodes, extra) })(f)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr

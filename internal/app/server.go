@@ -198,7 +198,8 @@ func (a *app) guard(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
-		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
+		// No script runs but the page's own, which gets its nonce from a.page.
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 		if t := r.URL.Query().Get("t"); r.URL.Path == "/" && t != "" {
 			if subtle.ConstantTimeCompare([]byte(t), []byte(a.token)) == 1 {
 				http.SetCookie(w, &http.Cookie{Name: a.cookieName(), Value: a.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
@@ -242,7 +243,9 @@ func readBody(r *http.Request, into any) error {
 func (a *app) page(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	uiPage(func(b *bufio.Writer) {
+	nonce := newNonce()
+	w.Header().Set("Content-Security-Policy", livePolicy(nonce))
+	uiPage(nonce, false, func(b *bufio.Writer) {
 		writeJSON(b, map[string]any{"live": true, "version": version, "about": aboutBasics()})
 	})(w)
 }

@@ -2734,3 +2734,35 @@ func TestSpeed(t *testing.T) {
 		cancel(nil)
 	}
 }
+
+// Every page gets its own nonce, and only scripts carrying it may run.
+func TestPageNonce(t *testing.T) {
+	ac := startApp(t)
+	nonceOf := func() string {
+		resp, err := ac.c.Get(ac.base + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		csp := resp.Header.Get("Content-Security-Policy")
+		_, rest, ok := strings.Cut(csp, "script-src 'nonce-")
+		nonce, _, _ := strings.Cut(rest, "'")
+		if !ok || len(nonce) < 20 || strings.Contains(csp, "unsafe-inline';") && strings.Contains(strings.SplitN(rest, ";", 2)[0], "unsafe-inline") {
+			t.Fatalf("policy: %s", csp)
+		}
+		if n, all := bytes.Count(body, []byte(`<script nonce="`+nonce+`">`)), bytes.Count(body, []byte("<script")); n != 2 || all != 2 {
+			t.Errorf("%d of %d scripts carry the nonce", n, all)
+		}
+		return nonce
+	}
+	if nonceOf() == nonceOf() {
+		t.Error("two pages got the same nonce")
+	}
+	var st map[string]any
+	resp, _ := ac.c.Get(ac.base + "/api/state")
+	resp.Body.Close()
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'none'") {
+		t.Errorf("an API response lets scripts run: %s %v", csp, st)
+	}
+}

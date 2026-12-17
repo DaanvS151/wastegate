@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -720,4 +722,40 @@ func TestUIReadOnly(t *testing.T) {
 	if n := u.eval(`String(document.querySelectorAll('[data-undo]').length)`); n != "0" {
 		t.Errorf("%s undo buttons", n)
 	}
+}
+
+// The page runs under a strict policy: only its own scripts, by nonce. Nothing
+// it does breaks it, in the app or in a saved report opened from disk.
+func TestUIContentPolicy(t *testing.T) {
+	f := newFake(tierData(time.Now()))
+	u := startUI(t, f)
+	// Recorded by a script the browser adds itself, which no policy blocks.
+	if _, err := chromedp.Call(u.ctx, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{
+		Source: `window.__csp = []; document.addEventListener("securitypolicyviolation", e => window.__csp.push(e.violatedDirective + " " + e.blockedURI))`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	violations := func(where string) {
+		t.Helper()
+		if v := u.eval(`JSON.stringify(window.__csp)`); v != "[]" {
+			t.Errorf("%s: policy violations %v", where, v)
+		}
+	}
+	u.do(chromedp.Navigate(u.ac.base+"/?t="+u.ac.a.token), chromedp.WaitVisible(chromedp.CSS("#tabs")))
+	for _, tab := range []string{"files", "types", "insights", "activity", "explorer"} {
+		u.click(`[data-tab="` + tab + `"]`)
+	}
+	violations("app")
+
+	var report []byte
+	if code := u.ac.call("GET", "/api/report", nil, &report); code != 200 || !bytes.Contains(report, []byte(`http-equiv="Content-Security-Policy"`)) {
+		t.Fatalf("report: %d", code)
+	}
+	p := filepath.Join(t.TempDir(), "report.html")
+	if err := os.WriteFile(p, report, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u.do(chromedp.Navigate("file:///"+filepath.ToSlash(p)), chromedp.WaitVisible(chromedp.CSS("#tabs")))
+	u.click(`[data-tab="insights"]`)
+	violations("report")
 }

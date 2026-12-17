@@ -511,5 +511,5 @@ func (a *app) apiReport(w http.ResponseWriter, r *http.Request) {
 	} else {
 		extra["diag"] = computeDiagnostics(res.root, res.idx, res.started)
 	}
-	uiPage(func(b *bufio.Writer) { res.writeData(b, a.maxNodes, extra) })(w)
+	uiPage(newNonce(), true, func(b *bufio.Writer) { res.writeData(b, a.maxNodes, extra) })(w)
 }

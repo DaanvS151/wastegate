@@ -5,13 +5,16 @@
 ## Safety
 
 - **Local only.** The server listens on `127.0.0.1` only. Each launch makes a random token that the window gets as an HttpOnly, SameSite=Strict cookie, and every request without it is refused. Requests with a foreign `Host` or `Origin` are refused too, which blocks DNS rebinding and cross-site requests.
+- **Only its own scripts.** The page's scripts carry a nonce that's new for every page, and its Content-Security-Policy runs nothing else, so a blob name or file content shown on the page can't run script. Saved HTML reports carry the same policy, and they can't reach the network.
 - **No stored secrets.** Secrets live in memory for the session only. Wastegate saves just your settings (currency, region, whether to keep scans) and the names of recent connections. Saved scans hold names, sizes and dates, never credentials.
 - **Confirmed and recorded changes.**
   - Deletes and tier changes always ask first, list every item, and say whether soft delete can undo them.
-  - Every change is written to the action log on this PC, and History can undo most of them.
+  - Every change is written to the action log on this PC as it's made, and History can undo most of them. A change the log can't record isn't made, and an undo that stopped part-way can be run again.
+  - A delete removes what you reviewed: blobs added or changed since the scan stay.
   - Edits show every change before saving and never overwrite a file someone else changed.
   - Lifecycle rules are simulated before they're applied.
 - **Guarded files and data.** Downloads can't write outside the folder you chose, whatever the blob names contain. OneLake data is read-only: the server refuses every change there.
+- **Read-only mode.** `--read-only` (or `WASTEGATE_READ_ONLY=1`) makes the server refuse every change, whatever the sign-in allows.
 
 ## Accuracy
 
