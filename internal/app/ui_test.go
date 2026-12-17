@@ -118,9 +118,21 @@ func (u *ui) do(steps ...chromedp.Action[chromedp.Void]) {
 	}
 }
 
+// click waits for an element and clicks it. A page that re-renders between
+// the two (data arriving, say) replaces the node: then it finds it again.
 func (u *ui) click(sel string) {
 	u.t.Helper()
-	u.do(chromedp.WaitVisible(chromedp.CSS(sel)), chromedp.Click(chromedp.CSS(sel)))
+	for i := 0; ; i++ {
+		err := chromedp.Do(u.ctx, chromedp.WaitVisible(chromedp.CSS(sel)), chromedp.Click(chromedp.CSS(sel)))
+		if err == nil {
+			return
+		}
+		if i < 5 && strings.Contains(err.Error(), "Could not find node") {
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		u.t.Fatal(err)
+	}
 }
 
 // press clicks an element directly, for buttons a toast may sit over.
@@ -225,6 +237,7 @@ func (u *ui) lastJob(kind string, after int) map[string]any {
 func (u *ui) jobCount() int { return len(u.ac.state()["jobs"].([]any)) }
 
 func tierData(now time.Time) map[string][]*fakeBlob {
+	now = now.Add(-time.Minute) // recent, but before the scan: deletes leave what changed after it
 	old := now.AddDate(0, 0, -200)
 	mk := func(n, tier string, mod time.Time) *fakeBlob {
 		return &fakeBlob{name: n, size: 4 << 20, tier: tier, btype: "BlockBlob", mod: mod, created: mod}
@@ -755,7 +768,11 @@ func TestUIContentPolicy(t *testing.T) {
 	if err := os.WriteFile(p, report, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	u.do(chromedp.Navigate("file:///"+filepath.ToSlash(p)), chromedp.WaitVisible(chromedp.CSS("#tabs")))
+	fileURL := filepath.ToSlash(p) // C:/… on Windows, /tmp/… elsewhere
+	if !strings.HasPrefix(fileURL, "/") {
+		fileURL = "/" + fileURL
+	}
+	u.do(chromedp.Navigate("file://"+fileURL), chromedp.WaitVisible(chromedp.CSS("#tabs")))
 	u.click(`[data-tab="insights"]`)
 	violations("report")
 }
