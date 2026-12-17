@@ -209,8 +209,14 @@ func assign(p *Page, cur *Blob, inPrefix bool, f field, encoded bool, text []byt
 	case fSize:
 		cur.Size, _ = strconv.ParseInt(string(text), 10, 64)
 	case fMD5:
-		if n, err := base64.StdEncoding.Decode(cur.MD5[:], text); err == nil && n == 16 {
-			cur.HasMD5 = true
+		// An MD5 is 24 characters; decode only what fits, since 24 without
+		// padding would make 18 bytes.
+		var md [18]byte
+		if base64.StdEncoding.DecodedLen(len(text)) <= len(md) {
+			if n, err := base64.StdEncoding.Decode(md[:], text); err == nil && n == 16 {
+				copy(cur.MD5[:], md[:16])
+				cur.HasMD5 = true
+			}
 		}
 	case fBlobType:
 		switch string(text) {

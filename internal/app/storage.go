@@ -63,7 +63,7 @@ func (c *blobClient) noteClock(date string) {
 	if err != nil {
 		return
 	}
-	s := t.Sub(time.Now()).Milliseconds()
+	s := time.Until(t).Milliseconds()
 	if old := c.skew.Load(); !c.clockSeen.Load() || s > old || s < old-5000 {
 		c.skew.Store(s)
 		c.clockSeen.Store(true)

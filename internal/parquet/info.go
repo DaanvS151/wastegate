@@ -126,7 +126,7 @@ func (r *treader) value(t byte, depth int) any {
 		if size == 15 {
 			size = int(r.uvarint())
 		}
-		if size > len(r.b)+1 && et != 1 && et != 2 { // every element takes a byte at least
+		if size < 0 || size > len(r.b)+1 { // every element takes a byte at least, booleans too
 			r.err = ErrMalformed
 			return nil
 		}
@@ -144,13 +144,21 @@ func (r *treader) value(t byte, depth int) any {
 		if size == 0 {
 			return map[any]any{}
 		}
+		if size < 0 || size > len(r.b) { // every entry takes a byte at least
+			r.err = ErrMalformed
+			return nil
+		}
 		kv := r.byte1()
 		m := map[any]any{}
 		for i := 0; i < size && r.err == nil; i++ {
 			k := r.value(kv>>4, depth+1)
 			v := r.value(kv&0x0f, depth+1)
-			if s, ok := k.([]byte); ok {
-				k = string(s)
+			switch x := k.(type) {
+			case []byte:
+				k = string(x)
+			case []any, map[any]any, tstruct: // can't be a key: no valid footer has one
+				r.err = ErrMalformed
+				return nil
 			}
 			m[k] = v
 		}
@@ -362,7 +370,7 @@ func ParseInfo(b []byte) (*Info, error) {
 		}
 		info.Nested = info.Nested || i > 0
 		j := i + 1
-		for k := 0; k < kids; k++ {
+		for k := 0; k < kids && j < len(schema); k++ { // a group can't claim more than the schema holds
 			j = walk(j, full, repeated)
 		}
 		return j

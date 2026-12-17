@@ -4,6 +4,27 @@ Notable changes to Wastegate, newest first. Versions follow [semantic versioning
 
 ## Unreleased
 
+### Added
+- **Read-only mode:** `--read-only`, or `WASTEGATE_READ_ONLY=1`, starts the app able to look but not touch, whatever the sign-in's role allows. The server refuses every change, the header says **Read-only**, and no change is offered.
+- [Privacy](docs/privacy.md): what stays on your PC, what goes to Microsoft, what a report holds, and how to remove it all.
+- A [sample report](docs/sample-report.html) of the made-up company, and a **download** link in the README.
+- Releases carry a signed build provenance for each file: `gh attestation verify Wastegate.exe --repo DaanvS151/wastegate`. The install docs show how to install one fixed version.
+- Fuzz tests for the parsers of what comes from outside: List Blobs responses, Parquet footers and pages, and Delta logs.
+
+### Changed
+- A change starts only if the action log can record it, each change is written as it's made, and a job stops if the log can no longer be written.
+- An undo that failed or stopped part-way can be run again: what it already put back counts as done.
+- Deletes remove only what was reviewed: a blob added or changed since the scan stays, and the job names it. A Data Lake folder holding one is deleted blob by blob instead of whole, and a container holding one isn't deleted.
+- Only the page's own scripts run: each page gets a fresh nonce, and saved reports carry the same policy, with no network access.
+- Savings say what they assume ("at the last 30 days' reads") instead of "at least".
+- The benchmarks in [How it works](docs/how-it-works.md) say which were simulated and which were measured on real data.
+- GitHub Actions are pinned to commits.
+
+### Fixed
+- Malformed Parquet files could crash the app or keep it busy for minutes: footers with impossible sizes or schemas, negative page sizes and dictionary indexes, and oversized delta blocks are now refused as malformed.
+- A malformed Content-MD5 in a listing could crash a scan.
+- Uninstalling removed the whole install folder, including a portable `wastegate.json` and its data kept there; it now removes only Wastegate's own files, and the folder only when nothing else is in it.
+
 ## 0.6.0 - 2026-12-17
 
 The first release as a public open-source project.

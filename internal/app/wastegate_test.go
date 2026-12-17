@@ -2748,7 +2748,8 @@ func TestPageNonce(t *testing.T) {
 		csp := resp.Header.Get("Content-Security-Policy")
 		_, rest, ok := strings.Cut(csp, "script-src 'nonce-")
 		nonce, _, _ := strings.Cut(rest, "'")
-		if !ok || len(nonce) < 20 || strings.Contains(csp, "unsafe-inline';") && strings.Contains(strings.SplitN(rest, ";", 2)[0], "unsafe-inline") {
+		scripts, _, _ := strings.Cut(rest, ";")
+		if !ok || len(nonce) < 20 || strings.Contains(scripts, "unsafe-inline") {
 			t.Fatalf("policy: %s", csp)
 		}
 		if n, all := bytes.Count(body, []byte(`<script nonce="`+nonce+`">`)), bytes.Count(body, []byte("<script")); n != 2 || all != 2 {
@@ -2756,7 +2757,7 @@ func TestPageNonce(t *testing.T) {
 		}
 		return nonce
 	}
-	if nonceOf() == nonceOf() {
+	if a, b := nonceOf(), nonceOf(); a == b {
 		t.Error("two pages got the same nonce")
 	}
 	var st map[string]any

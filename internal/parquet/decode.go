@@ -92,7 +92,7 @@ func ParseFile(b []byte) (*File, error) {
 			return i + 1
 		}
 		j := i + 1
-		for k := 0; k < kids; k++ {
+		for k := 0; k < kids && j < len(schema); k++ { // a group can't claim more than the schema holds
 			j = walk(j, full, def, rep)
 		}
 		return j
@@ -150,6 +150,14 @@ func (f *File) Find(path string) int {
 	return -1
 }
 
+// Limits on what a page or chunk may claim, far above what writers make: a
+// corrupt or hostile file gets an error, not all the memory there is.
+const (
+	maxPageBytes   = 1 << 30 // a page, uncompressed
+	maxPageValues  = 1 << 24 // values in a page
+	maxChunkValues = 1 << 26 // values in a column chunk
+)
+
 // Decode decodes one column chunk's bytes (from the chunk's start).
 func Decode(b []byte, ch Chunk, leaf Leaf) (*Column, error) {
 	col := &Column{Leaf: leaf}
@@ -164,8 +172,16 @@ func Decode(b []byte, ch Chunk, leaf Leaf) (*Column, error) {
 		}
 		b = r.b
 		csize, usize := h.int(3), h.int(2)
+		if csize < 0 || usize < 0 || usize > maxPageBytes {
+			return nil, ErrMalformed
+		}
 		if int64(len(b)) < csize {
 			return nil, io.ErrUnexpectedEOF
+		}
+		// Values in the page: the dictionary's count or the data page's.
+		if n := max(h.sub(7).int(1), h.sub(5).int(1), h.sub(8).int(1)); h.sub(7).int(1) < 0 || h.sub(5).int(1) < 0 || h.sub(8).int(1) < 0 ||
+			n > maxPageValues || read+n > maxChunkValues {
+			return nil, ErrMalformed
 		}
 		page := b[:csize]
 		b = b[csize:]
@@ -209,7 +225,7 @@ func Decode(b []byte, ch Chunk, leaf Leaf) (*Column, error) {
 			dh := h.sub(8)
 			n := int(dh.int(1))
 			rl, dl := dh.int(6), dh.int(5)
-			if rl+dl > int64(len(page)) {
+			if rl < 0 || dl < 0 || rl+dl > int64(len(page)) {
 				return nil, io.ErrUnexpectedEOF
 			}
 			var reps, defs []int32
@@ -266,7 +282,7 @@ func (c *Column) add(data []byte, enc int, dict []any, reps, defs []int32, n int
 		idx, err = rleHybrid(data[1:], int(data[0]), present)
 		vals = make([]any, len(idx))
 		for i, k := range idx {
-			if int(k) >= len(dict) {
+			if k < 0 || int(k) >= len(dict) {
 				return errors.New("dictionary index out of range")
 			}
 			vals[i] = dict[k]
@@ -339,7 +355,10 @@ func pqLevels(b []byte, max, n int) ([]int32, []byte, error) {
 
 // rleHybrid decodes n values of the RLE / bit-packed hybrid encoding.
 func rleHybrid(b []byte, width, n int) ([]int32, error) {
-	out := make([]int32, 0, n)
+	if n < 0 {
+		return nil, ErrMalformed
+	}
+	out := make([]int32, 0, min(n, len(b)*8+64)) // runs may hold many more: append grows it
 	if width == 0 {
 		return make([]int32, n), nil
 	}
@@ -368,7 +387,7 @@ func rleHybrid(b []byte, width, n int) ([]int32, error) {
 			}
 			continue
 		}
-		groups := int(h >> 1)
+		groups := int(min(h>>1, uint64(n-len(out)+7)/8)) // no more than the values still wanted
 		nb := groups * width
 		if len(b) < nb {
 			nb = len(b) // a final group may be cut short
@@ -411,6 +430,9 @@ func unpackBits(b []byte, width, count int, fn func(uint64)) {
 
 // pqPlain decodes n PLAIN values.
 func pqPlain(b []byte, leaf Leaf, n int) ([]any, []byte, error) {
+	if n < 0 || int64(n) > int64(len(b))*8 { // each value takes a bit at least
+		return nil, nil, io.ErrUnexpectedEOF
+	}
 	out := make([]any, 0, n)
 	switch leaf.ptype {
 	case 0: // BOOLEAN, bit-packed
@@ -493,6 +515,12 @@ func deltaPacked(b []byte, n int) ([]int64, []byte, error) {
 	if !(ok1 && ok2 && ok3 && ok4) || minis == 0 || block%minis != 0 || block/minis%8 != 0 {
 		return nil, nil, io.ErrUnexpectedEOF
 	}
+	if block > 1<<16 || minis > block { // writers use 128 to 2048
+		return nil, nil, ErrMalformed
+	}
+	if n >= 0 && total > uint64(n) { // only n are wanted
+		total = uint64(n)
+	}
 	per := int(block / minis)
 	out := make([]int64, 0, total)
 	prev := int64(first>>1) ^ -int64(first&1)
@@ -571,6 +599,9 @@ func deltaBytes(b []byte, n int) ([]any, error) {
 
 // pqDecompress undoes a page's compression codec.
 func pqDecompress(codec int64, b []byte, size int64) ([]byte, error) {
+	if size < 0 || size > maxPageBytes {
+		return nil, ErrMalformed
+	}
 	switch codec {
 	case 0:
 		return b, nil
