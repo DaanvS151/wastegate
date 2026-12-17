@@ -22,6 +22,7 @@ The first release as a public open-source project.
 ### Fixed
 - Opening an account's or folder's properties could, rarely, crash the app: requests answering at the same time wrote to one map.
 - While accounts are listed in several directories, a slower report could briefly replace a newer list.
+- Closing a file's preview while its save was still on its way asked whether to discard the changes being saved.
 
 ### Security
 - Built with Go 1.27.5, which fixes six standard-library vulnerabilities in `net/http`, `mime/multipart` and `encoding/json`.

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
 
@@ -83,6 +84,20 @@ func startUI(t *testing.T, f *fakeAccount) *ui {
 			}
 		}
 	}()
+	// A native alert or confirm stops the page until someone answers it, and
+	// every later step would wait out the test's time. Dismiss it at once and
+	// report it, so the test fails with what the page asked.
+	go func() {
+		for ev, err := range chromedp.Events(ctx, page.JavascriptDialogOpening) {
+			if err != nil {
+				return
+			}
+			u.mu.Lock()
+			u.js = append(u.js, fmt.Sprintf("the page asked (%s): %s", ev.Type, ev.Message))
+			u.mu.Unlock()
+			chromedp.Call(ctx, page.HandleJavaScriptDialog, page.HandleJavaScriptDialogParams{Accept: false})
+		}
+	}()
 	u.do(chromedp.Navigate(ac.base+"/?t="+ac.a.token), chromedp.WaitVisible(chromedp.CSS("#tabs")))
 	t.Cleanup(func() {
 		u.mu.Lock()
@@ -111,6 +126,18 @@ func (u *ui) press(sel string) {
 	u.t.Helper()
 	u.do(chromedp.WaitVisible(chromedp.CSS(sel)))
 	u.eval(fmt.Sprintf(`document.querySelector(%q).click(); true`, sel))
+}
+
+// until waits for a script to say true, for up to ten seconds.
+func (u *ui) until(js string) {
+	u.t.Helper()
+	for i := 0; i < 400; i++ {
+		if ok, _ := u.eval(js).(bool); ok {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	u.t.Fatalf("timed out waiting for %s", js)
 }
 
 // closeTop closes the dialog in front with its close button, found at the
@@ -464,6 +491,7 @@ func TestUIEditor(t *testing.T) {
 	n := u.jobCount()
 	u.click(topDialog + " footer .primary")
 	u.lastJob("edit", n)
+	u.until(`!document.querySelector("#edText")`) // the page has the answer and shows the file again
 	if got := text("notes/readme.txt"); got != "line one\nline TWO\n" || blobsNamed(f, "c", true)["notes/readme.txt"].snapshots != 1 {
 		t.Fatalf("saved: %q, snapshots %d", got, blobsNamed(f, "c", true)["notes/readme.txt"].snapshots)
 	}

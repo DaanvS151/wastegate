@@ -2180,7 +2180,8 @@ async function previewDialog(n) {
   const st = { r, name, editing: null };
   dialog({
     title: name, size: "full", body: `<div class="pv" id="pv"><div class="empty"><span class="spinner"></span>Reading the start of the file…</div></div>`, actions: [{ label: "Close" }],
-    beforeClose: () => !st.editing || !st.editing.dirty() || confirm("Discard your changes to " + name + "?"),
+    // While a save is on its way the changes aren't lost: closing doesn't ask.
+    beforeClose: () => !st.editing || st.saving || !st.editing.dirty() || confirm("Discard your changes to " + name + "?"),
   });
   showPreview(st);
 }
@@ -2291,7 +2292,7 @@ async function startEdit(st, kind, ext) {
     $("#edErr").textContent = err;
     $("#edSave").disabled = !changed || !!err;
   }
-  $("#edCancel").onclick = () => { if (!st.editing.dirty() || confirm("Discard your changes?")) showPreview(st); };
+  $("#edCancel").onclick = () => { if (st.saving || !st.editing.dirty() || confirm("Discard your changes?")) showPreview(st); };
   $("#edSave").onclick = () => reviewAndSave(st, doc, ed.result(), ed.summary());
 }
 function textDiffSummary(a, b) {
@@ -2419,8 +2420,10 @@ async function reviewAndSave(st, doc, out, summary) {
   });
   if (!ok) return;
   let res;
+  st.saving = true;
   try { res = await api("/api/edit", { cont: st.r.cont, path: st.r.path, etag: doc.etag, text: out, bom: doc.bom, snapshot: !!ok.form.dSnap }); }
   catch (e) { toast("Not saved: " + e.message, "alert"); return; }
+  finally { st.saving = false; }
   if (res.conflict) {
     const again = await dialog({ title: "Not saved: the file changed", body: `<p>Someone changed ${esc(st.name)} after you opened it${res.modified ? ` (last modified ${esc(fmtDate(Date.parse(res.modified) / 1000))})` : ""}. Nothing was saved.</p><p class="muted" style="margin:0">Reload to see the new version. Your edits will be lost.</p>`,
       actions: [{ label: "Keep editing" }, { label: "Reload the file", kind: "primary", value: true }] });
