@@ -2,11 +2,12 @@ package app
 
 import (
 	"encoding/json"
-	"github.com/DaanvS151/wastegate/internal/listing"
 	"math"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/DaanvS151/wastegate/internal/listing"
 )
 
 // Last access times ride in the index only where they exist.

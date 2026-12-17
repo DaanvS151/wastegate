@@ -3,12 +3,13 @@ package app
 import (
 	"context"
 	"errors"
-	"github.com/DaanvS151/wastegate/internal/listing"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/DaanvS151/wastegate/internal/listing"
 )
 
 // Comparing a scan with an earlier saved one: what was added, deleted,

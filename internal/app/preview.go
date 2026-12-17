@@ -8,7 +8,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"github.com/DaanvS151/wastegate/internal/parquet"
 	"io"
 	"net/http"
 	"path"
@@ -17,6 +16,8 @@ import (
 	"sync"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/DaanvS151/wastegate/internal/parquet"
 )
 
 // File preview: read only what a preview needs, with ranged reads, so even a

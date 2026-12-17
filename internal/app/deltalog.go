@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/DaanvS151/wastegate/internal/parquet"
 	"net/http"
 	"net/url"
 	"sort"
@@ -17,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/DaanvS151/wastegate/internal/parquet"
 )
 
 // Reading a Delta table's transaction log, on demand: the latest checkpoint

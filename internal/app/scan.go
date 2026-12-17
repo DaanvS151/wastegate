@@ -4,13 +4,14 @@ import (
 	"container/heap"
 	"context"
 	"errors"
-	"github.com/DaanvS151/wastegate/internal/listing"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/DaanvS151/wastegate/internal/listing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 )

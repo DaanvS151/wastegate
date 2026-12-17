@@ -5,12 +5,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"github.com/DaanvS151/wastegate/internal/parquet"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/DaanvS151/wastegate/internal/parquet"
 )
 
 // Schema drift, on demand: the footers of up to driftFiles Parquet files under

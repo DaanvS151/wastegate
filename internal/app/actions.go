@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/DaanvS151/wastegate/internal/listing"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/DaanvS151/wastegate/internal/listing"
 )
 
 // The action log keeps every change Wastegate makes to Azure on this PC: what
