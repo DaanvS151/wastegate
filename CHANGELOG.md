@@ -4,17 +4,22 @@ Notable changes to Wastegate, newest first. Versions follow [semantic versioning
 
 ## Unreleased
 
-### Security
-- Built with Go 1.27.5, which fixes six standard-library vulnerabilities in `net/http`, `mime/multipart` and `encoding/json`.
+## 0.6.0 - 2026-12-17
 
-### Fixed
-- Opening an account's or folder's properties could, rarely, crash the app: requests answering at the same time wrote to one map.
-- While accounts are listed in several directories, a slower report could briefly replace a newer list.
+The first release as a public open-source project.
 
 ### Changed
 - The repository is restructured: a thin `wastegate` command, the application in `internal/app`, the interface in `web/`, and the listing parser, Parquet reader and rate limiter as packages of their own. `go install github.com/DaanvS151/wastegate@latest` now works.
 - The documentation moved from one long README into `docs/`, with new screenshots of a made-up company.
 - CI checks every pull request on Windows, Linux and macOS: formatting, vet, staticcheck, govulncheck, every test with the interface tests required, and the race detector.
+- Releases check that the tag matches the app's version, and carry their changelog section as release notes.
+
+### Fixed
+- Opening an account's or folder's properties could, rarely, crash the app: requests answering at the same time wrote to one map.
+- While accounts are listed in several directories, a slower report could briefly replace a newer list.
+
+### Security
+- Built with Go 1.27.5, which fixes six standard-library vulnerabilities in `net/http`, `mime/multipart` and `encoding/json`.
 
 ## 0.5.13 - 2026-12-15
 

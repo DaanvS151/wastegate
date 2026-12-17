@@ -15,7 +15,7 @@ go test ./...       # every test
 
 ## How the code is laid out
 
-Wastegate is one Go module with no build step for its interface and two dependencies, the Azure SDK's `azcore` and `azidentity`. Everything else (the Blob REST client, the listing and Parquet readers, the interface) is in this repository.
+Wastegate is one Go module with no build step for its interface. The app has two direct dependencies, the Azure SDK's `azcore` and `azidentity`; everything else (the Blob REST client, the listing and Parquet readers, the interface) is in this repository. The tests also use the Azure Blob SDK, to cross-check request signatures, and chromedp, to drive a browser; neither is in the binary.
 
 | Path | What it holds |
 |---|---|
@@ -117,7 +117,7 @@ git tag v1.2.3
 git push origin v1.2.3
 ```
 
-The release workflow runs every test with the browser required, builds every platform with `build.ps1 -All`, and publishes the release with `SHA256SUMS`, which `install.ps1` checks every download against.
+The release workflow checks that `main.go` has the tag's version and `CHANGELOG.md` has notes for it, runs every test with the browser required, builds every platform with `build.ps1 -All`, and publishes the release with that version's changelog section as its notes, and `SHA256SUMS`, which `install.ps1` checks every download against.
 
 ## Ideas
 
