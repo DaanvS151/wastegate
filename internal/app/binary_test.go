@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,9 +78,15 @@ func TestShippedBinary(t *testing.T) {
 		t.Errorf("-h: exit %d, %q", code, out)
 	}
 
+	// The fake checks the account key's signatures. It's set before the
+	// server starts: requests come from another process, where the race
+	// detector can't see that the write came first.
 	data := sampleData()
-	f, url := startFake(t, data)
+	f := newFake(data)
 	f.key, _ = newSharedKeyPolicy("acct", azuriteKey)
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	url := srv.URL + "/acct"
 	conn := "DefaultEndpointsProtocol=http;AccountName=acct;AccountKey=" + azuriteKey + ";BlobEndpoint=" + url + ";"
 	wantBytes, wantBlobs, _ := expectations(data, "media", "")
 
