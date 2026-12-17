@@ -23,4 +23,4 @@ jobs:
       - name: Test
         env:
           WASTEGATE_REQUIRE_BROWSER: "1"
-        run: go test -count=1 -v .
+        run: go test -count=1 -v ./...

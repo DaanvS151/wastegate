@@ -1,4 +1,4 @@
-module wastegate
+module github.com/DaanvS151/wastegate
 
 go 1.27.4
 

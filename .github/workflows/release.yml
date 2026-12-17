@@ -23,7 +23,7 @@ jobs:
       - name: Test
         env:
           WASTEGATE_REQUIRE_BROWSER: "1" # the interface tests must run, not skip, before anything is published
-        run: go test -count=1 .
+        run: go test -count=1 ./...
 
       - name: Build
         shell: pwsh
