@@ -390,8 +390,12 @@ func (a *app) fabricClient(tenant string) (*armClient, error) {
 func (a *app) writeGuard(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		a.mu.RLock()
-		conn := a.conn
+		conn, ro := a.conn, a.readOnly
 		a.mu.RUnlock()
+		if ro {
+			fail(w, 403, errReadOnlyMode)
+			return
+		}
 		if err := readOnly(conn); err != nil {
 			fail(w, 403, err)
 			return
@@ -579,6 +583,8 @@ var errOneLakeReadOnly = errors.New("OneLake is read-only in Wastegate: change F
 
 func readOnly(conn *connection) error {
 	switch {
+	case conn != nil && conn.ReadOnly:
+		return errReadOnlyMode
 	case conn != nil && conn.Fabric != nil:
 		return errOneLakeReadOnly
 	case conn != nil && conn.Anonymous:
@@ -586,5 +592,7 @@ func readOnly(conn *connection) error {
 	}
 	return nil
 }
+
+var errReadOnlyMode = errors.New("Wastegate was started read-only (--read-only or WASTEGATE_READ_ONLY): nothing can be changed")
 
 var errAnonReadOnly = errors.New("a public container opened anonymously is read-only: sign in to change it")

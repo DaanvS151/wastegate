@@ -67,12 +67,15 @@ Double-click a file, or press Space.
   - Tiers the account's redundancy doesn't have (Archive on ZRS, GZRS and RA-GZRS) aren't offered.
   - With versioning on, the dialog warns that re-tiering can raise the bill: Azure then bills each version in full in its own tier.
 - **Delete** blobs, folders or whole containers. The confirmation shows exactly what goes and whether soft delete can bring it back. Bigger deletes make you type the name, and Data Lake folders go in one recursive call.
+  - A delete removes what you reviewed: a blob added or changed since the scan stays, and the job names it. A container holding one isn't deleted; scan again to review it.
 - **Upload** files or whole folders: drop them on a folder, or use **Upload**.
   - Big files go up in 8 MiB blocks, four at a time, each with its MD5, and the whole file's MD5 is set on the blob.
   - Names that already exist are found first: skip or replace them, so nothing is overwritten by accident.
 - **Edit** text files in place (see [Preview and edit](#preview-and-edit)). On a Data Lake account a save keeps no copy of what it overwrites, soft delete or not, and Data Lake takes no snapshots: the dialog says so before you save.
 - Every action runs as a job with progress and cancel (the **Activity** tab), and the tree updates itself afterwards.
 - **OneLake is read-only:** Fabric items own their data, so changes are neither offered nor accepted there.
+- **Read-only mode:** start with `--read-only` (or set `WASTEGATE_READ_ONLY=1`) to look without touching, whatever the sign-in's role allows. The header says **Read-only**, and the server refuses every change.
+- No change starts unless the action log can record it: a change that couldn't be reviewed or undone isn't made.
 
 ## Overview
 

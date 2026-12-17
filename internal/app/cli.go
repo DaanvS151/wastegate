@@ -41,6 +41,10 @@ Sign-in (the app also offers every method on its start screen):
   Entra ID needs the "Storage Blob Data Reader" role to scan, "Storage Blob Data Contributor"
   to change data. Microsoft Fabric workspaces open in the app after an Entra ID sign-in.
 
+Read-only:
+  --read-only / WASTEGATE_READ_ONLY=1   look, don't touch: no deletes, tier changes, uploads,
+                                        edits, lifecycle rules or undo, whatever the sign-in allows
+
 Options:
 `
 
@@ -51,6 +55,7 @@ type options struct {
 	method, tenant, clientID, certPath string
 	jobs, topFiles, maxNodes, port     int
 	noOpen, browser, showVersion       bool
+	readOnly                           bool
 }
 
 type target struct {
@@ -118,6 +123,7 @@ func parseArgs(argv []string) (options, []string, func(), error) {
 	fs.BoolVar(&o.noOpen, "no-open", false, "don't open a window")
 	fs.BoolVar(&o.browser, "browser", false, "app: open in a normal browser tab instead of an app window")
 	fs.BoolVar(&o.showVersion, "version", false, "print the version")
+	fs.BoolVar(&o.readOnly, "read-only", envOn("WASTEGATE_READ_ONLY"), "app: change nothing in Azure, whatever the sign-in allows")
 	var pos []string
 	for { // allow flags after the target too
 		if err := fs.Parse(argv); err != nil {
@@ -177,6 +183,7 @@ func runApp(argv []string) error {
 	}
 	go removeStaleIndexes()
 	a := newApp(loadConfig(), o.jobs, o.topFiles, o.maxNodes)
+	a.readOnly = o.readOnly
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", o.port))
 	if err != nil {
 		return err
@@ -638,4 +645,13 @@ func sanitize(s string) string {
 		}
 		return '-'
 	}, s)
+}
+
+// envOn says whether an environment variable is set to turn something on.
+func envOn(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }

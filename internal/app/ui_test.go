@@ -694,3 +694,30 @@ func TestUILifecycleBuilder(t *testing.T) {
 		t.Errorf("the account had no policy before: undo should remove it, %d deletes", arm.deletes)
 	}
 }
+
+// Started read-only, the page says so and offers no way to change anything.
+func TestUIReadOnly(t *testing.T) {
+	f := newFake(tierData(time.Now()))
+	u := startUI(t, f)
+	u.ac.a.mu.Lock()
+	u.ac.a.readOnly = true
+	u.ac.a.mu.Unlock()
+	if code := u.ac.call("POST", "/api/connect", connectReq{}, nil); code != 200 {
+		t.Fatalf("connect: %d", code)
+	}
+	u.ac.waitScan()
+	u.do(chromedp.Navigate(u.ac.base+"/?t="+u.ac.a.token), chromedp.WaitVisible(chromedp.CSS("#tabs")))
+	if ro := u.text("header.top .ro"); ro != "Read-only" {
+		t.Errorf("badge: %q", ro)
+	}
+	u.click(`[data-tab="insights"]`)
+	u.click(`#card-cool [data-cp="0"] .tx`)
+	u.do(chromedp.WaitVisible(chromedp.CSS(`[data-act="download"]`)))
+	if n := u.eval(`String(document.querySelectorAll('[data-act="delete"], [data-act="tier"], [data-act="upload"], [data-cpt], #sbTier').length)`); n != "0" {
+		t.Errorf("%s ways to change something are offered", n)
+	}
+	u.click(`[data-tab="activity"]`)
+	if n := u.eval(`String(document.querySelectorAll('[data-undo]').length)`); n != "0" {
+		t.Errorf("%s undo buttons", n)
+	}
+}

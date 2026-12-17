@@ -262,9 +262,9 @@ function initials(id) {
 }
 function whoHTML() {
   const id = S.st && S.st.auth.identity;
-  return id ? `<button class="who" id="whoBtn" title="${esc(id.name)} · ${esc(id.user)}">${esc(initials(id))}</button>`
+  return (RO() ? `<span class="ro" title="Started read-only: nothing in Azure is changed, whatever the sign-in allows">${ic("lock")}Read-only</span>` : "") + (id ? `<button class="who" id="whoBtn" title="${esc(id.name)} · ${esc(id.user)}">${esc(initials(id))}</button>`
     : S.st && S.st.auth.method ? `<button class="btn ghost sm" id="whoBtn">${ic("key")}${esc(S.st.auth.methodName)}</button>`
-    : `<button class="btn ghost iconbtn" id="aboutBtn" title="About Wastegate">${ic("info")}</button>`;
+    : `<button class="btn ghost iconbtn" id="aboutBtn" title="About Wastegate">${ic("info")}</button>`);
 }
 function topBar(extra = "") {
   return `<header class="top"><div class="brand">${logo}</div>${extra}<div class="grow"></div>${whoHTML()}</header>`;
@@ -650,7 +650,7 @@ function renderEstate() {
   const findings = estateFindings(rows), f = findings.find(x => x.key === e.filter);
   const list = (f ? f.rows : rows).slice().sort(f && f.key === "savings" ? (x, y) => y.save - x.save : (x, y) => (y.cost - x.cost) || (y.m.bytes - x.m.bytes));
   const saveCell = r => r.fixed ? `<span class="faint" title="${esc(r.fixed.title)}">${r.fixed.kind === "lifecycle" ? "rule" : "tiers"} changed ${esc(ago(Date.parse(r.fixed.started) / 1000))}</span>`
-    : r.save >= 0.01 ? `<span title="${esc(savingTip(r.m.saving))}">${money(r.save, r.m.saving.currency)}</span> <button class="btn sm est-act" data-fix="${esc(r.a.id)}" title="Opens ${esc(r.a.name)} with a rule moving Hot data not used for 90 days to Cool, previewed on every blob, to apply or not">Fix…</button>`
+    : r.save >= 0.01 ? `<span title="${esc(savingTip(r.m.saving))}">${money(r.save, r.m.saving.currency)}</span> <button class="btn sm est-act" data-fix="${esc(r.a.id)}" title="Opens ${esc(r.a.name)} with a rule moving Hot data not used for 90 days to Cool, previewed on every blob${RO() ? "" : ", to apply or not"}">${RO() ? "Preview…" : "Fix…"}</button>`
     : r.unclear ? `<span class="faint" title="${esc(savingTip(r.m.saving))}">unclear</span>`
     : r.m.saving ? `<span class="faint">—</span>` : `<button class="btn ghost sm est-act" data-scan="${esc(r.a.id)}" title="Scan ${esc(r.a.name)} to find what can be saved">Scan</button>`;
   const shown = e.all ? list : list.slice(0, EST_SHOW);
@@ -1780,7 +1780,9 @@ function setMode(m) {
 
 // ============================================================ details panel
 // WR says whether changes are offered: not in a report, and not on OneLake.
-const WR = () => LIVE && !(S.conn && (S.conn.fabric || S.conn.anonymous));
+// RO: started read-only (--read-only or WASTEGATE_READ_ONLY); WR: changes can be made.
+const RO = () => !!(S.st && S.st.readOnly);
+const WR = () => LIVE && !RO() && !(S.conn && (S.conn.fabric || S.conn.anonymous));
 function kindLabel(n) { return n.kind === 0 ? "Storage account" : n.kind === 1 ? "Container" : n.kind === 3 ? "Blob" : "Folder"; }
 function opItem(n) { const r = ref(n); return { cont: r.cont, path: r.path, kind: r.kind, size: n.s, count: n.c }; }
 function actionButtons(n) {
@@ -2692,11 +2694,11 @@ function lifecycleBuilder(preset, prefixes, overrides) {
   const st = { rules: [newRule(preset, prefixes, overrides)], sim: null, seq: 0 };
   const svcNow = () => (S.conn && S.conn.svc) || {}; // account settings can arrive after the dialog opens
   dialog({ title: "Lifecycle rules for " + (S.conn.account || ""), size: "full", body: `<div class="lcb"><div class="lc-rules" id="lcRules"></div><div class="lc-sim" id="lcSim"></div></div>`,
-    actions: [{ label: "Close" }, { label: `Apply to ${S.conn.account}…`, kind: "primary", id: "lcApply" }],
+    actions: WR() ? [{ label: "Close" }, { label: `Apply to ${S.conn.account}…`, kind: "primary", id: "lcApply" }] : [{ label: "Close" }],
     onOpen: d => {
       draw();
-      $("#lcApply", d).type = "button";
-      $("#lcApply", d).onclick = () => applyRules(st);
+      const ap = $("#lcApply", d);
+      if (ap) { ap.type = "button"; ap.onclick = () => applyRules(st); }
     } });
   function field(i, k, label, hint) {
     const r = st.rules[i];
@@ -3662,7 +3664,7 @@ function renderHistory() {
   el.innerHTML = list.length ? `<div class="hist">${shown.map(a => `<div class="hrow ${a.undoneBy ? "undone" : ""}" data-h="${esc(a.id)}">
       ${ic(JOB_ICONS[a.kind] || "pulse")}<div class="hmain"><b>${esc(a.title)}</b><span class="muted">${esc(a.account)} · ${esc(a.who)} · ${esc(fmtDate(Date.parse(a.started) / 1000))}${a.changes ? ` · ${fmtInt(a.changes)} ${a.kind === "lifecycle" ? "policy" : a.changes === 1 ? "change" : "changes"}` : ""}${a.undoneBy ? " · undone" : ""}</span></div>
       <span class="pill ${a.status === "done" ? "good" : a.status === "running" ? "" : "bad"}">${esc(outcome(a))}</span>
-      ${a.undo && a.undo.ok ? `<button class="btn sm" data-undo="${esc(a.id)}" ${a.account !== acct ? `disabled title="Open ${esc(a.account)} to undo this"` : ""}>${ic("undo")}Undo</button>` : ""}</div>`).join("")}</div>
+      ${a.undo && a.undo.ok && WR() ? `<button class="btn sm" data-undo="${esc(a.id)}" ${a.account !== acct ? `disabled title="Open ${esc(a.account)} to undo this"` : ""}>${ic("undo")}Undo</button>` : ""}</div>`).join("")}</div>
       ${list.length > shown.length ? `<button class="btn sm" id="hMore">Show all ${fmtInt(list.length)}</button>` : ""}
       ${S.actsDir ? `<p class="faint" style="margin:0">Kept in ${esc(S.actsDir)}</p>` : ""}`
     : `<div class="empty">${ic("pulse")}${scope === "all" ? "No changes made from this PC yet." : "No changes made to this account from this PC yet."}</div>`;
@@ -3696,7 +3698,7 @@ async function historyDialog(id) {
       ${a.baseline ? `<div class="act-result" id="actResult"><span class="spinner"></span> Comparing with Azure Monitor…</div>` : ""}
       ${a.logError ? `<div class="callout warn">${ic("alert")}<span>Not every change could be written down: ${esc(a.logError)}</span></div>` : ""}
       ${ch.length ? `<div class="hist-changes"><table class="mini"><tr><th>What</th><th class="num">Size</th><th></th></tr>${ch.map(row).join("")}</table></div>${a.changes > ch.length ? `<p class="faint" style="margin:0">The first ${fmtInt(ch.length)} of ${fmtInt(a.changes)}: the CSV has them all.</p>` : ""}` : `<p class="faint" style="margin:0">No changes were made.</p>`}`,
-    actions: [{ label: "Download CSV", id: "hCsv" }, { label: "Close" }, ...(u.ok && !a.undoneBy ? [{ label: "Undo…", kind: "primary", value: true }] : [])],
+    actions: [{ label: "Download CSV", id: "hCsv" }, { label: "Close" }, ...(u.ok && !a.undoneBy && WR() ? [{ label: "Undo…", kind: "primary", value: true }] : [])],
     onOpen: bd => {
       $("#hCsv", bd).onclick = e => { e.preventDefault(); download("/api/actions/changes?format=csv&id=" + encodeURIComponent(a.id)); };
       if (a.baseline) api("/api/actions/result?id=" + encodeURIComponent(a.id)).then(r => { const el = $("#actResult", bd); if (el) el.innerHTML = resultHTML(r); }, e => { const el = $("#actResult", bd); if (el) el.textContent = e.message; });

@@ -145,6 +145,11 @@ label.field .hint { font-weight: 400; color: var(--ink2); }
 .top .search input { background: var(--barField); border-color: var(--barLine); color: #fff; }
 .top .search input::placeholder { color: var(--barMuted); }
 .top .search input:focus { border-color: var(--mint); box-shadow: 0 0 0 3px rgba(0,240,192,0.18); }
+.ro {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; margin-right: 10px; flex: none;
+  border: 1px solid var(--barLine); border-radius: 13px; color: var(--barInk); font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.ro .ic { width: 14px; height: 14px; color: var(--barMuted); }
 .who { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--barLine); background: #2b2d32; color: #fff; font-weight: 700; cursor: pointer; font-size: 12px; }
 .top .btn.ghost.sm#whoBtn { border-color: var(--barLine); }
 

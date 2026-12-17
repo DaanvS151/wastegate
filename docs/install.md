@@ -76,6 +76,7 @@ wastegate-cli.exe report --sas "https://acct.blob.core.windows.net/?sv=..." -o x
 | `--port` | any free | app: port on 127.0.0.1 |
 | `--browser` | | app: open a normal browser tab instead of an app window |
 | `--no-open` | | don't open a window |
+| `--read-only` | | app: change nothing in Azure, whatever the sign-in allows; also `WASTEGATE_READ_ONLY=1` |
 | `-o` | | report: `.html` or `.json` file |
 | `--version` | | print the version |
 

@@ -573,3 +573,88 @@ func TestDeleteAfterScanClockAndOwnUploads(t *testing.T) {
 		t.Errorf("left %v; job %v", keysOf(live), j)
 	}
 }
+
+// Started read-only, the app scans and reads but changes nothing, whatever the
+// sign-in allows: every change is refused before it reaches Azure.
+func TestReadOnlyMode(t *testing.T) {
+	t.Setenv("WASTEGATE_ACTIONS_DIR", t.TempDir())
+	old := time.Now().Add(-time.Hour)
+	f := newFake(map[string][]*fakeBlob{"c": {blob("a.txt", 10, old)}})
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	ac := startApp(t)
+	ac.a.mu.Lock()
+	ac.a.readOnly = true
+	ac.a.mu.Unlock()
+	if code := ac.call("POST", "/api/signin", authSpec{Method: "sas", SAS: "sv=fake", Endpoint: srv.URL + "/acct"}, nil); code != 200 {
+		t.Fatalf("signin: %d", code)
+	}
+	if code := ac.call("POST", "/api/connect", connectReq{}, nil); code != 200 {
+		t.Fatalf("connect: %d", code)
+	}
+	ac.waitScan()
+	var st struct {
+		ReadOnly bool `json:"readOnly"`
+		Conn     struct {
+			ReadOnly bool `json:"readOnly"`
+		} `json:"conn"`
+	}
+	if ac.call("GET", "/api/state", nil, &st); !st.ReadOnly || !st.Conn.ReadOnly {
+		t.Errorf("state: %+v", st)
+	}
+	before := f.reqs.Load()
+	for _, c := range []struct {
+		path string
+		body any
+	}{
+		{"/api/jobs", jobReq{Kind: "delete", Items: []opItem{{Cont: "c", Path: "a.txt", Kind: "file", Size: 10}}}},
+		{"/api/jobs", jobReq{Kind: "tier", Tier: "Cool", Items: []opItem{{Cont: "c", Path: "a.txt", Kind: "file", Size: 10}}}},
+		{"/api/edit", map[string]any{"cont": "c", "path": "a.txt", "etag": "x", "text": "changed"}},
+		{"/api/upload/check", map[string]any{"cont": "c", "paths": []string{"b.txt"}}},
+		{"/api/upload/done", map[string]any{"batch": "b", "cont": "c"}},
+		{"/api/lifecycle/apply", map[string]any{"rules": []any{}}},
+		{"/api/actions/undo", map[string]string{"id": "x"}},
+	} {
+		var out map[string]any
+		if code := ac.call("POST", c.path, c.body, &out); code != 403 || !strings.Contains(fmt.Sprint(out["error"]), "read-only") {
+			t.Errorf("%s: %d %v", c.path, code, out)
+		}
+	}
+	req, _ := http.NewRequest("POST", ac.base+"/api/upload?cont=c&batch=b&path=b.txt", strings.NewReader("new"))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := ac.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Errorf("upload: %d", resp.StatusCode)
+	}
+	if n := f.reqs.Load() - before; n != 0 {
+		t.Errorf("%d requests reached Azure", n)
+	}
+	if live := blobsNamed(f, "c", true); len(live) != 1 || live["a.txt"].tier != "Hot" {
+		t.Errorf("changed: %v", keysOf(live))
+	}
+}
+
+func TestReadOnlyFlag(t *testing.T) {
+	for _, c := range []struct {
+		env  string
+		args []string
+		want bool
+	}{
+		{"", nil, false},
+		{"", []string{"--read-only"}, true},
+		{"1", nil, true},
+		{"true", nil, true},
+		{"0", nil, false},
+		{"1", []string{"--read-only=false"}, false},
+	} {
+		t.Setenv("WASTEGATE_READ_ONLY", c.env)
+		o, _, _, err := parseArgs(c.args)
+		if err != nil || o.readOnly != c.want {
+			t.Errorf("env %q args %v: %v %v", c.env, c.args, o.readOnly, err)
+		}
+	}
+}

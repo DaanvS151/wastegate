@@ -26,6 +26,7 @@ import (
 
 type app struct {
 	token, addr string
+	readOnly    bool // started read-only: nothing in Azure is changed, whatever the sign-in allows
 	hub         *hub
 	jobs        *jobManager
 	actions     *actionLog            // every change made to Azure, kept on this PC
@@ -78,6 +79,7 @@ type connection struct {
 	Fabric    *fabricTarget    `json:"fabric,omitempty"`    // a OneLake workspace or item
 	KeyAuth   bool             `json:"keyAuth,omitempty"`   // data requests go with the account key (see keyFallback)
 	Anonymous bool             `json:"anonymous,omitempty"` // a public container, read without signing in
+	ReadOnly  bool             `json:"readOnly,omitempty"`  // the app was started read-only
 	client    *blobClient
 	fallback  *keyFallback // nil unless signed in with Entra ID to an account Resource Manager knows
 }
@@ -325,6 +327,7 @@ func (a *app) apiState(w http.ResponseWriter, r *http.Request) {
 			"account": a.spec.Account,
 		},
 		"conn":     a.conn,
+		"readOnly": a.readOnly,
 		"scan":     a.scanState(),
 		"scanErr":  a.scanErr,
 		"hasTree":  a.res != nil,

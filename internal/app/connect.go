@@ -53,7 +53,7 @@ func (a *app) apiConnect(w http.ResponseWriter, r *http.Request) {
 // connect points the app at a storage account and starts scanning it.
 func (a *app) connect(req connectReq) error {
 	a.mu.RLock()
-	spec, cred, accounts := a.spec, a.cred, a.accounts
+	spec, cred, accounts, ro := a.spec, a.cred, a.accounts, a.readOnly
 	a.mu.RUnlock()
 	if spec.Method == "" {
 		return errors.New("sign in first")
@@ -62,7 +62,7 @@ func (a *app) connect(req connectReq) error {
 	if err != nil {
 		return err
 	}
-	conn := &connection{Container: strings.Trim(req.Container, "/"), Prefix: strings.Trim(req.Prefix, "/"), Include: include}
+	conn := &connection{Container: strings.Trim(req.Container, "/"), Prefix: strings.Trim(req.Prefix, "/"), Include: include, ReadOnly: ro}
 	if conn.Prefix != "" {
 		conn.Prefix += "/"
 	}
