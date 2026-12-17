@@ -132,9 +132,14 @@ func (a *app) apiUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	replace := q.Get("replace") == "1"
+	rec := a.uploadAction(conn, q.Get("batch"), cont)
+	if err := rec.ready(); err != nil { // nothing is written that couldn't be undone
+		fail(w, 500, err)
+		return
+	}
 	n, etag, sum, err := uploadStream(r.Context(), conn.client, cont, name, r.Body, r.ContentLength, tier, replace)
 	if err == nil {
-		a.uploadAction(conn, q.Get("batch"), cont).record(change{Cont: cont, Name: name, Size: n, ETag: etag, MD5: sum, Replaced: replace, To: tier})
+		rec.record(change{Cont: cont, Name: name, Size: n, ETag: etag, MD5: sum, Replaced: replace, To: tier})
 	}
 	if err != nil {
 		var re *azcore.ResponseError

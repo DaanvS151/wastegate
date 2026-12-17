@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -67,6 +68,9 @@ func (ac *appClient) undo(id string) map[string]any {
 		ac.t.Fatalf("undo: %d %v", code, r)
 	}
 	j := ac.waitJob(r["id"])
+	if j["status"] != "done" || num(j["failed"]) > 0 {
+		return j // an undo that didn't finish leaves the change undoable
+	}
 	for i := 0; i < 200; i++ { // the original is marked undone just after
 		for _, a := range ac.actions() {
 			if a.ID == id && a.UndoneBy != "" {
@@ -391,6 +395,99 @@ func TestActionUndoPlans(t *testing.T) {
 		p := planUndo(c.a)
 		if p.OK != c.ok || !strings.Contains(p.Why, c.says) {
 			t.Errorf("%s %+v: %+v", c.a.Kind, c.a.Protect, p)
+		}
+	}
+}
+
+// An undo that fails part-way can be run again: what the first attempt put
+// back counts as done, and the change is marked undone only once all of it is.
+func TestUndoRetryAfterFailure(t *testing.T) {
+	now := time.Now()
+	f := newFake(map[string][]*fakeBlob{"c": {
+		{name: "t/1.bin", size: 10, tier: "Hot", btype: "BlockBlob", mod: now, created: now},
+		{name: "t/2.bin", size: 20, tier: "Hot", btype: "BlockBlob", mod: now, created: now},
+		{name: "t/3.bin", size: 30, tier: "Hot", btype: "BlockBlob", mod: now, created: now},
+	}})
+	ac := openFake(t, f)
+	if j := ac.job(jobReq{Kind: "tier", Tier: "Cold", Items: []opItem{{Cont: "c", Path: "t", Kind: "folder", Size: 60, Count: 3}}}); j["status"] != "done" {
+		t.Fatal(j)
+	}
+	act := ac.actions()[0]
+	f.mu.Lock()
+	f.failTier = "t/2.bin"
+	f.mu.Unlock()
+	u := ac.undo(act.ID)
+	live := blobsNamed(f, "c", true)
+	if u["status"] != "failed" || live["t/1.bin"].tier != "Hot" || live["t/2.bin"].tier != "Cold" || live["t/3.bin"].tier != "Hot" {
+		t.Fatalf("first undo: %v; tiers %s %s %s", u, live["t/1.bin"].tier, live["t/2.bin"].tier, live["t/3.bin"].tier)
+	}
+	var again actionView
+	for _, a := range ac.actions() {
+		if a.ID == act.ID {
+			again = a
+		}
+	}
+	if again.UndoneBy != "" || !again.Undo.OK {
+		t.Fatalf("after a partial undo the change must stay undoable: %+v", again)
+	}
+	u = ac.undo(act.ID)
+	live = blobsNamed(f, "c", true)
+	if u["status"] != "done" || live["t/2.bin"].tier != "Hot" || num(u["skipped"]) != 2 || num(u["failed"]) != 0 {
+		t.Fatalf("second undo: %v; t/2 is %s", u, live["t/2.bin"].tier)
+	}
+	if strings.Contains(fmt.Sprint(u["message"]), "since") { // the two put back before aren't "changed since"
+		t.Errorf("the second undo calls blobs it put back itself changed: %v", u["message"])
+	}
+	for _, a := range ac.actions() {
+		if a.ID == act.ID && a.UndoneBy == "" {
+			t.Error("a complete undo marks the change undone")
+		}
+	}
+}
+
+// Without an action log nothing changes: a change that couldn't be recorded
+// couldn't be reviewed or undone.
+func TestNoChangeWithoutActionLog(t *testing.T) {
+	now := time.Now()
+	f := newFake(map[string][]*fakeBlob{"c": {{name: "keep.bin", size: 10, tier: "Hot", btype: "BlockBlob", mod: now, created: now}}})
+	ac := openFake(t, f)
+	blocker := filepath.Join(t.TempDir(), "a-file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ac.a.actions = newActionLog(filepath.Join(blocker, "actions")) // can't be a folder: a file is in the way
+	j := ac.job(jobReq{Kind: "delete", Items: []opItem{{Cont: "c", Path: "keep.bin", Kind: "file", Size: 10}}})
+	if j["status"] != "failed" || !strings.Contains(fmt.Sprint(j["message"]), "action log can't be written") {
+		t.Errorf("delete: %v", j)
+	}
+	if _, b := f.findLive("c", "keep.bin"); b == nil {
+		t.Error("the blob was deleted without a record")
+	}
+	req, _ := http.NewRequest("POST", ac.base+"/api/upload?cont=c&batch=b&path=new.txt", strings.NewReader("new"))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := ac.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if _, b := f.findLive("c", "new.txt"); resp.StatusCode != 500 || b != nil {
+		t.Errorf("upload: %d, written %v", resp.StatusCode, b != nil)
+	}
+}
+
+// Two copies of the app sharing one log folder never give two changes one ID.
+func TestActionIDsUnique(t *testing.T) {
+	dir := t.TempDir()
+	l1, l2 := newActionLog(dir), newActionLog(dir)
+	seen := map[string]bool{}
+	for i := 0; i < 50; i++ {
+		for _, l := range []*actionLog{l1, l2} {
+			r := l.begin(action{Kind: "tier", Title: "x"})
+			if seen[r.id()] {
+				t.Fatalf("duplicate ID %s", r.id())
+			}
+			seen[r.id()] = true
+			r.finish(nil)
 		}
 	}
 }

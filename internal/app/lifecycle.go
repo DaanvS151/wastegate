@@ -453,17 +453,24 @@ func (a *app) apiLifecycleApply(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	base := a.baselineOf(conn) // before the rules: what they save shows over the next days
-	pol, before, existed, err := arm.applyLifecycle(ctx, conn.Info.ID, req.Rules)
-	if err != nil {
-		fail(w, 502, explain(err))
-		return
-	}
 	names := make([]string, 0, len(req.Rules))
 	for _, rule := range req.Rules {
 		names = append(names, rule.Name)
 	}
 	title := fmt.Sprintf("Lifecycle rules applied to %s: %s", conn.Account, strings.Join(names, ", "))
+	// The record first: a policy change that couldn't be written down isn't made.
 	rec := a.beginAction(conn, action{Kind: "lifecycle", Title: title, Baseline: base})
+	if err := rec.ready(); err != nil {
+		rec.abandon(err.Error())
+		fail(w, 500, err)
+		return
+	}
+	pol, before, existed, err := arm.applyLifecycle(ctx, conn.Info.ID, req.Rules)
+	if err != nil {
+		rec.abandon("Not applied: " + explain(err).Error())
+		fail(w, 502, explain(err))
+		return
+	}
 	rec.record(change{Cont: conn.Account, Kind: "policy", Policy: before, After: pol, NoPolicy: !existed})
 	a.jobs.startWith("lifecycle", title, 1, 0, rec, func(ctx context.Context, j *job) error {
 		j.add(1, 0)

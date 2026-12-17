@@ -144,14 +144,26 @@ func (m *jobManager) startWith(kind, title string, total, totalBytes int64, act 
 		Started: time.Now(), cancel: cancel, hub: m.hub, Errors: []string{}, act: act, ended: make(chan struct{})}
 	m.jobs = append(m.jobs, j)
 	m.mu.Unlock()
+	if act != nil { // a record that can't be written stops the change
+		act.mu.Lock()
+		act.stop = cancel
+		act.mu.Unlock()
+	}
 	j.emit(true)
 	go func() {
 		defer cancel()
-		err := fn(ctx, j)
+		// Nothing changes that couldn't be recorded, so reviewed and undone.
+		err := act.ready()
+		if err == nil {
+			err = fn(ctx, j)
+		}
 		logErr := j.act.logError()
 		j.mu.Lock()
 		j.Ended = time.Now()
 		switch {
+		case logErr != "" && j.Done+j.Failed > 0:
+			j.Status = "failed"
+			j.Message = "Stopped: the action log couldn't be written (" + logErr + "). What was changed before that is recorded."
 		case ctx.Err() != nil:
 			j.Status = "canceled"
 		case err != nil:

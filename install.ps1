@@ -61,8 +61,16 @@ param(
             Stop-Process -Force
         if (-not $NoShortcuts) { foreach ($l in $links) { if (Test-Path $l) { Remove-Item $l } } }
         if (-not $NoPath) { Set-UserPath $InstallDir $false }
-        if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
-        Write-Host "Wastegate is removed. Your settings and saved scans are still in $env:APPDATA\Wastegate and $env:LOCALAPPDATA\Wastegate."
+        # Only what the installer put there: anything else in the folder (a portable
+        # wastegate.json, its scans and action log) stays, and so does the folder then.
+        foreach ($f in $files) {
+            foreach ($p in (Join-Path $InstallDir $f), (Join-Path $InstallDir "$f.old"), (Join-Path $InstallDir "$f.download")) {
+                if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+            }
+        }
+        if ((Test-Path -LiteralPath $InstallDir) -and -not (Get-ChildItem -LiteralPath $InstallDir -Force)) { Remove-Item -LiteralPath $InstallDir }
+        $kept = if (Test-Path -LiteralPath $InstallDir) { " $InstallDir still holds files Wastegate didn't install, so it stays." } else { "" }
+        Write-Host "Wastegate is removed.$kept Your settings and saved scans are still in $env:APPDATA\Wastegate and $env:LOCALAPPDATA\Wastegate."
         return
     }
 

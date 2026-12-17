@@ -169,6 +169,7 @@ type fakeAccount struct {
 	forbidAll      bool              // every container refuses access
 	listRefused    bool              // the account refuses to list its containers
 	keyOff         bool              // the account turns key access off: Shared Key requests are refused
+	failTier       string            // the next tier change of this blob fails, once
 	keyReqs        atomic.Int64      // requests signed with the account key
 	hns            bool              // with softDelete: deletes answer a deletion ID, as Data Lake does
 	goneConts      map[string][]*fakeBlob
@@ -521,6 +522,11 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(202)
 	case r.Method == http.MethodPut && q.Get("comp") == "tier":
+		if f.failTier != "" && strings.HasSuffix(r.URL.Path, "/"+f.failTier) {
+			f.failTier = ""
+			http.Error(w, "", http.StatusConflict)
+			return
+		}
 		b.tier = r.Header.Get("x-ms-access-tier")
 		w.WriteHeader(200)
 	case q.Get("comp") == "tags":

@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -124,15 +125,23 @@ func newActionLog(dir string) *actionLog {
 
 // actionRec is an action in progress.
 type actionRec struct {
-	log *actionLog
-	mu  sync.Mutex
-	a   action
-	f   *os.File
-	w   *bufio.Writer
+	log    *actionLog
+	mu     sync.Mutex
+	a      action
+	f      *os.File
+	w      *bufio.Writer
+	synced time.Time // last fsync of the changes file
+	stop   func()    // stops the change when its record can't be written
 }
 
+// begin starts recording a change. Check ready before making it: a change
+// without its record couldn't be reviewed or undone, so it mustn't start.
 func (l *actionLog) begin(a action) *actionRec {
-	a.ID = time.Now().UTC().Format("20060102-150405") + "-" + strconv.FormatInt(l.seq.Add(1), 10)
+	// Time, then a sequence and random part: unique even with two copies of
+	// the app sharing one log folder.
+	rnd := make([]byte, 4)
+	cryptoRand(rnd)
+	a.ID = time.Now().UTC().Format("20060102-150405") + "-" + strconv.FormatInt(l.seq.Add(1), 10) + "-" + hex.EncodeToString(rnd)
 	a.Started = time.Now()
 	a.Status = "running"
 	if len(a.Items) > 20 {
@@ -145,7 +154,7 @@ func (l *actionLog) begin(a action) *actionRec {
 		} else if f, err := os.OpenFile(filepath.Join(l.dir, a.ID+".jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err != nil {
 			r.a.LogError = err.Error()
 		} else {
-			r.f, r.w = f, bufio.NewWriterSize(f, 64<<10)
+			r.f, r.w, r.synced = f, bufio.NewWriterSize(f, 64<<10), time.Now()
 		}
 	} else {
 		r.a.LogError = "no folder to keep the action log in"
@@ -153,11 +162,44 @@ func (l *actionLog) begin(a action) *actionRec {
 	l.mu.Lock()
 	l.running[r.a.ID] = r
 	l.mu.Unlock()
-	l.write(r.a)
+	if err := l.write(r.a); err != nil && r.a.LogError == "" {
+		r.a.LogError = err.Error()
+	}
 	return r
 }
 
-// record writes down one change. Safe from many goroutines.
+// ready says whether the change can be recorded: nil, or why not.
+func (r *actionRec) ready() error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.w == nil || r.a.LogError != "" {
+		return fmt.Errorf("the action log can't be written (%s), so nothing was changed", firstNonEmpty(r.a.LogError, "not open"))
+	}
+	return nil
+}
+
+// abandon drops a change that never started: its log entry says so.
+func (r *actionRec) abandon(why string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.a.Message = why
+	r.mu.Unlock()
+	r.finish(nil)
+	r.mu.Lock()
+	r.a.Status = "failed"
+	a := r.a
+	r.mu.Unlock()
+	r.log.write(a)
+}
+
+// record writes down one change, as soon as it's made: to the file at once,
+// and to disk every couple of seconds. If it can't be written, the job stops:
+// changes go no further than their record. Safe from many goroutines.
 func (r *actionRec) record(ch change) {
 	if r == nil {
 		return
@@ -173,11 +215,16 @@ func (r *actionRec) record(ch change) {
 		return
 	}
 	r.w.Write(b)
-	if err := r.w.WriteByte('\n'); err != nil && r.a.LogError == "" {
-		r.a.LogError = err.Error()
+	r.w.WriteByte('\n')
+	err := r.w.Flush()
+	if err == nil && time.Since(r.synced) > 2*time.Second {
+		err, r.synced = r.f.Sync(), time.Now()
 	}
-	if r.w.Buffered() > 32<<10 {
-		r.w.Flush()
+	if err != nil && r.a.LogError == "" {
+		r.a.LogError = err.Error()
+		if r.stop != nil {
+			r.stop()
+		}
 	}
 }
 
@@ -188,7 +235,11 @@ func (r *actionRec) finish(j *job) {
 	}
 	r.mu.Lock()
 	if r.w != nil {
-		if err := r.w.Flush(); err != nil && r.a.LogError == "" {
+		err := r.w.Flush()
+		if err == nil {
+			err = r.f.Sync()
+		}
+		if err != nil && r.a.LogError == "" {
 			r.a.LogError = err.Error()
 		}
 		r.f.Close()
@@ -233,26 +284,33 @@ func (r *actionRec) id() string {
 }
 
 // write appends a state line to log.jsonl, compacting the file when it grows.
-func (l *actionLog) write(a action) {
+// write appends the action's state to the log, synced to disk.
+func (l *actionLog) write(a action) error {
 	if l.dir == "" {
-		return
+		return errors.New("no folder to keep the action log in")
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if err := os.MkdirAll(l.dir, 0o700); err != nil {
-		return
+		return err
 	}
 	p := filepath.Join(l.dir, "log.jsonl")
 	b, _ := json.Marshal(a)
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return
+		return err
 	}
-	f.Write(append(b, '\n'))
-	f.Close()
-	if fi, err := os.Stat(p); err == nil && fi.Size() > 4<<20 {
+	_, err = f.Write(append(b, '\n'))
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if fi, serr := os.Stat(p); serr == nil && fi.Size() > 4<<20 {
 		l.compactLocked()
 	}
+	return err
 }
 
 const keepActions = 2000
@@ -622,12 +680,18 @@ func (a *app) apiActionUndo(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	})
-	// The original is marked undone when the undo ends, whatever came of it: the
-	// undo's own entry says what it managed.
+	// The original is marked undone only when the undo did all it could: after
+	// a failed, stopped or partial undo it can be undone again, and what the
+	// first attempt put back counts as done.
 	go func() {
 		j.wait()
-		act.UndoneBy = rec.id()
-		a.actions.write(act)
+		j.mu.Lock()
+		complete := j.Status == "done" && j.Failed == 0
+		j.mu.Unlock()
+		if complete {
+			act.UndoneBy = rec.id()
+			a.actions.write(act)
+		}
 		a.hub.send(map[string]any{"type": "actions"})
 	}()
 	writeJSONResp(w, map[string]string{"id": j.ID, "action": rec.id()})
@@ -662,6 +726,10 @@ func (a *app) undoTier(ctx context.Context, j *job, conn *connection, changes []
 					return
 				}
 				j.failOne(x.Name, err)
+				return
+			}
+			if h.Get("x-ms-access-tier") == x.From && !strings.HasPrefix(h.Get("x-ms-archive-status"), "rehydrate-pending") {
+				j.skip(x.Size) // back already: an earlier undo put it there
 				return
 			}
 			if h.Get("x-ms-access-tier") != x.To || strings.HasPrefix(h.Get("x-ms-archive-status"), "rehydrate-pending") {
@@ -741,6 +809,10 @@ func (a *app) undoDelete(ctx context.Context, j *job, conn *connection, act acti
 		}
 		switch x.Kind {
 		case "container":
+			if _, err := c.containerProps(ctx, x.Cont); err == nil {
+				j.skip(x.Size) // back already: an earlier undo restored it
+				continue
+			}
 			ver, err := c.deletedContainer(ctx, x.Cont)
 			if err == nil && ver == "" {
 				err = errors.New("not in soft delete any more (or container soft delete was off)")
@@ -757,6 +829,10 @@ func (a *app) undoDelete(ctx context.Context, j *job, conn *connection, act acti
 			ch.deep = append(ch.deep, opItem{Cont: x.Cont, Kind: "container"})
 			a.addContainer(x.Cont)
 		case "dir":
+			if _, err := c.blobProps(ctx, x.Cont, x.Name); err == nil {
+				j.skip(x.Size) // back already
+				continue
+			}
 			id := findID(x)
 			if id == "" {
 				j.failOne(x.Name, errors.New("not in soft delete any more"))
@@ -774,6 +850,10 @@ func (a *app) undoDelete(ctx context.Context, j *job, conn *connection, act acti
 			if act.Protect != nil && act.Protect.HNS {
 				id := findID(x)
 				p.Go(ctx, func() {
+					if _, err := c.blobProps(ctx, x.Cont, x.Name); err == nil {
+						j.skip(x.Size) // back already
+						return
+					}
 					if id == "" {
 						j.failOne(x.Name, errors.New("not in soft delete any more"))
 						return
