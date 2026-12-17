@@ -18,7 +18,7 @@
 - **Fast scans.** Folders listed 128 at a time, a streaming parser 15 times faster than Go's standard one, and concurrency that backs off when Azure throttles: a scan runs as fast as Azure can send its listings. Saved scans reopen in under a second.
 - **Savings you can trust.** Moving data to a cooler tier is priced net of what reads would cost there: from last access times where Azure tracks them, and from the account's actual reads where it doesn't.
 - **Insights, measured.** What changed since the last scan, billed cost by meter, hidden data (versions, snapshots, soft-deleted) reconciled with Azure Monitor, duplicates, data health, Delta tables and what VACUUM would remove.
-- **Act safely.** Tier changes, deletes, uploads, edits and lifecycle rules are previewed and confirmed first, recorded blob by blob, and undoable from History.
+- **Act safely.** Tier changes, deletes, uploads, edits and lifecycle rules are previewed and confirmed first and recorded blob by blob, and most can be undone from History. Start it with `--read-only` to look without touching.
 - **Microsoft Fabric.** Browse and analyse OneLake Lakehouses and Warehouses, read-only.
 - **One small file.** A portable 11 MB Windows app with no runtime to install. It runs locally and keeps no secrets.
 
@@ -33,7 +33,7 @@
   </tr>
 </table>
 
-The screenshots show a made-up company: every name and figure in them is invented.
+The screenshots show a made-up company: every name and figure in them is invented. So does a [sample report](docs/sample-report.html) of one of its accounts: download it and open it in a browser.
 
 ## Install
 
@@ -43,7 +43,9 @@ Wastegate runs on Windows 10 and 11. Paste this into PowerShell:
 irm https://raw.githubusercontent.com/DaanvS151/wastegate/main/install.ps1 | iex
 ```
 
-It installs `Wastegate.exe` and `wastegate-cli.exe` for the current user (no admin rights), checks both against the release's SHA-256 sums, adds shortcuts, and starts Wastegate. Run it again to update. [Installing and running](docs/install.md) covers uninstalling, scripted installs and portable mode.
+It installs `Wastegate.exe` and `wastegate-cli.exe` for the current user (no admin rights), checks both against the release's SHA-256 sums, adds shortcuts, and starts Wastegate. Run it again to update. [Installing and running](docs/install.md) covers uninstalling, installing a fixed version, scripted installs and portable mode.
+
+Or **[download it for Windows](https://github.com/DaanvS151/wastegate/releases/latest)**: the zip holds both programs, ready to run from any folder.
 
 **Linux and macOS** are planned. Wastegate is written to be portable and its tests already run on Linux, but there are no release builds for either yet.
 
@@ -86,6 +88,7 @@ A sign-in without a data role, but with a role that can read the account keys (O
 - [Using Wastegate](docs/guide.md): every view and action, the Overview, History and undo, Insights.
 - [Sign-in and permissions](docs/sign-in.md): every sign-in method, the roles each feature needs, and other Azure clouds.
 - [How it works](docs/how-it-works.md): safety, how figures are measured and checked, speed and footprint.
+- [Privacy](docs/privacy.md): what stays on your PC, what goes to Microsoft, what a report holds, and how to remove it all.
 - [Changelog](CHANGELOG.md)
 
 ## Contributing

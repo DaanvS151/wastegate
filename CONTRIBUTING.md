@@ -73,6 +73,14 @@ $env:WASTEGATE_PERF = 1; go test -run Speed -v ./internal/app   # million-blob s
 go test -run XXX -bench . -benchmem ./internal/listing          # parser benchmark
 ```
 
+**Fuzz tests** feed the parsers of what comes from outside (List Blobs responses, Parquet footers and pages, Delta logs) arbitrary bytes. `go test` runs their seeds and every input that once failed (`testdata/fuzz`); to search for more, run one target at a time:
+
+```sh
+go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 2m ./internal/listing
+go test -run '^$' -fuzz '^FuzzFooter$' -fuzztime 2m ./internal/parquet     # also FuzzDecode
+go test -run '^$' -fuzz '^FuzzDeltaLog$' -fuzztime 2m ./internal/app
+```
+
 ## Before you open a pull request
 
 CI runs these on every pull request, on Windows and Linux:
@@ -99,6 +107,7 @@ The images in `docs/images` are rendered from a made-up company by a test:
 ```powershell
 $env:WASTEGATE_SCREENSHOTS = 1; go test -run TestScreenshots ./internal/app       # dark
 $env:WASTEGATE_SCREENSHOTS = "light"; go test -run TestScreenshots ./internal/app # light
+$env:WASTEGATE_SAMPLE_REPORT = 1; go test -run TestSampleReport ./internal/app    # docs/sample-report.html
 ```
 
 ### Third-party notices

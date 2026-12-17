@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -467,4 +469,47 @@ func writeDemoHistory(t *testing.T, d *demoEstate) {
 	if err := os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(b.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestSampleReport writes docs/sample-report.html: the HTML report of one of the
+// made-up company's accounts, to show what a report holds.
+//
+//	WASTEGATE_SAMPLE_REPORT=1 go test -run TestSampleReport ./internal/app
+func TestSampleReport(t *testing.T) {
+	if os.Getenv("WASTEGATE_SAMPLE_REPORT") == "" {
+		t.Skip("set WASTEGATE_SAMPLE_REPORT=1 to write docs/sample-report.html")
+	}
+	t.Setenv("WASTEGATE_SCANS_DIR", t.TempDir())
+	t.Setenv("WASTEGATE_ACTIONS_DIR", t.TempDir())
+	demo := newDemoEstate(t)
+	ac := startApp(t)
+	ap := ac.a
+	ap.mu.Lock()
+	ap.cred, ap.arm, ap.accounts, ap.accountsAt = demoCred{}, newARM(demoCred{}), demo.accounts, time.Now()
+	ap.spec, ap.ident = authSpec{Method: "cli"}, &identity{Name: "Alex Morgan", User: "alex.morgan@contoso.com", Tenant: "contoso"}
+	ap.mu.Unlock()
+	var acct accountInfo
+	for _, a := range demo.accounts {
+		if a.Name == "contosoanalytics" {
+			acct = a
+		}
+	}
+	if code := ac.call("POST", "/api/connect", connectReq{Account: acct.Name, ID: acct.ID, Saved: true}, nil); code != 200 { // the saved scan, as the app opens it
+		t.Fatalf("connect: %d", code)
+	}
+	ac.waitScan()
+	var rep []byte
+	if code := ac.call("GET", "/api/report", nil, &rep); code != 200 {
+		t.Fatalf("report: %d", code)
+	}
+	// The fake services run on 127.0.0.1: show the addresses Azure would have.
+	rep = regexp.MustCompile(`http://127\.0\.0\.1:\d+/([a-z0-9]+)/?`).ReplaceAll(rep, []byte("https://$1.blob.core.windows.net/"))
+	if bytes.Contains(rep, []byte("127.0.0.1")) {
+		t.Fatal("a local address is left in the report")
+	}
+	out := filepath.Join("..", "..", "docs", "sample-report.html")
+	if err := os.WriteFile(out, rep, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("wrote %s (%d KiB)", out, len(rep)>>10)
 }

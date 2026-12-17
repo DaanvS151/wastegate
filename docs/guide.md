@@ -1,6 +1,6 @@
 # Using Wastegate
 
-[README](../README.md) · [Installing and running](install.md) · [Using Wastegate](guide.md) · [Sign-in and permissions](sign-in.md) · [How it works](how-it-works.md)
+[README](../README.md) · [Installing and running](install.md) · [Using Wastegate](guide.md) · [Sign-in and permissions](sign-in.md) · [How it works](how-it-works.md) · [Privacy](privacy.md)
 
 ## Pick what to scan
 
@@ -86,7 +86,7 @@ Double-click a file, or press Space.
 
 **Savings** come from each account's newest complete scan saved on this PC: Hot data not used for 90 days or more, priced at Hot minus Cool, **net of reads**. Cool stores for less but charges more for each read and per GB read, so moving data that's in use can cost more:
 - Where last access tracking is on, a scan ages each blob by its last read or change, so data read lately isn't counted, and what is counted wasn't read. **Fix…** then makes a rule by last access, and anything read again moves back to Hot.
-- Where it's off, which data is read isn't known. Azure Monitor's count of the account's reads over the last 30 days (Get Blob calls and the GB they returned) is charged as if every read came from the moved data: the worst case. A saving shown is one at least; where reads could cost more, the account shows **unclear** instead, and the tooltip has the figures.
+- Where it's off, which data is read isn't known. Azure Monitor's count of the account's reads over the last 30 days (Get Blob calls and the GB they returned) is charged as if every read came from the moved data: the worst case. A saving shown assumes reads go on as in the last 30 days, all of them from the moved data; where reads could cost more than the move saves, the account shows **unclear** instead, and the tooltip has the figures.
 
 The one-off cost of the tier changes is shown too. An account never scanned shows **Scan**. **Fix…** opens the account with the rule, previewed on every blob (reads included) before you apply it, and undoable from History. Once a rule or tier change is applied, the account shows it instead of the saving. The Insights page's cool-down card works the same way, for the open scan.
 

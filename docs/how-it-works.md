@@ -1,6 +1,6 @@
 # How it works
 
-[README](../README.md) · [Installing and running](install.md) · [Using Wastegate](guide.md) · [Sign-in and permissions](sign-in.md) · [How it works](how-it-works.md)
+[README](../README.md) · [Installing and running](install.md) · [Using Wastegate](guide.md) · [Sign-in and permissions](sign-in.md) · [How it works](how-it-works.md) · [Privacy](privacy.md)
 
 ## Safety
 
@@ -40,15 +40,17 @@ Every number says where it comes from: **measured** (listed or billed), **estima
 
 Wastegate lists folders in parallel (128 at a time by default) instead of walking one long flat listing. It backs off on its own when Azure throttles (fewer parallel requests, then more again as answers come back), and parses Azure's XML with a streaming parser written for this one response format, about 15 times faster than Go's standard decoder. Deeper analysis (hidden data, Delta logs, compression, schema drift) is on request, so scans stay fast.
 
-| Measured | Result |
-|---|---|
-| 1 million blobs in 10,200 folders, 40 ms per request | 3.8 s |
-| One folder of 200,000 blobs (pages must be sequential) | 2.6 s |
-| Reopening a saved scan of 409,000 blobs | 0.6 s, no Azure calls |
-| Searching 1 million blobs (index on disk: 31 MiB) | 0.13–0.18 s |
-| Comparing two scans of 409,000 blobs | 0.55 s |
-| Simulating lifecycle rules on 409,000 blobs | 0.25 s |
-| Reading 420 Delta logs | 6.3 s, 1,412 small reads |
-| Schema drift over a 9,776-file table | 2 MiB read, 0.35 s |
+Two kinds of figure, kept apart: **simulated** runs use the test suite's stand-in Blob service with a fixed delay per request (`WASTEGATE_PERF=1 go test -run TestSpeed ./internal/app` repeats them); **real** ones were measured on real Azure data from one PC, so yours will differ with network, region and layout.
+
+| Measured | Where | Result |
+|---|---|---|
+| Scanning 1 million blobs in 10,200 folders | simulated, 40 ms per request | 3.8 s |
+| Scanning one folder of 200,000 blobs (pages must be sequential) | simulated, 40 ms per request | 2.6 s |
+| Searching 1 million blobs (index on disk: 31 MiB) | simulated | 0.13–0.18 s |
+| Reopening a saved scan of 409,000 blobs | real data | 0.6 s, no Azure calls |
+| Comparing two scans of 409,000 blobs | real data | 0.55 s |
+| Simulating lifecycle rules on 409,000 blobs | real data | 0.25 s |
+| Reading 420 Delta logs | real data | 6.3 s, 1,412 small reads |
+| Schema drift over a 9,776-file table | real data | 2 MiB read, 0.35 s |
 
 Folders keep their largest 1,000 blobs by name (`--top-files`), and smaller ones are summed into the folder (every blob stays in the on-disk index). So memory follows the number of folders rather than blobs. Signing in through the Azure CLI takes a few seconds once per session.
