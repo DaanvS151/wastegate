@@ -335,7 +335,7 @@ func TestUIEstate(t *testing.T) {
 			t.Errorf("preview lacks %q:\n%s", want, sim)
 		}
 	}
-	u.press(topDialog + ` [data-x]`)
+	u.closeTop()
 	card := u.text("#card-cool")
 	for _, want := range []string{"400 GiB · saves at least $2.00 / month", "Storage, Hot → Cool\t−$4.00 / month", "Reads, at most", "2,000,000 reads of 100 GiB in 30 days", "+$2.00 / month", "Last access tracking is off"} {
 		if !strings.Contains(card, want) {

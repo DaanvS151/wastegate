@@ -113,6 +113,35 @@ func (u *ui) press(sel string) {
 	u.eval(fmt.Sprintf(`document.querySelector(%q).click(); true`, sel))
 }
 
+// closeTop closes the dialog in front with its close button, found at the
+// moment of the click: a dialog the page redraws (the preview after an edit)
+// gets a new button, and one found before would never become visible. It
+// waits until the dialog is gone.
+func (u *ui) closeTop() {
+	u.t.Helper()
+	count := `document.querySelectorAll("#layer > .backdrop").length`
+	before, _ := u.eval(count).(float64)
+	for i := 0; ; i++ {
+		clicked := u.eval(`(() => { const b = document.querySelector("` + topDialog + ` [data-x]"); if (!b || !b.getClientRects().length) return false; b.click(); return true; })()`)
+		if clicked == true {
+			break
+		}
+		if i == 400 {
+			u.t.Fatal("no dialog to close")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	for i := 0; ; i++ {
+		if n, _ := u.eval(count).(float64); n < before {
+			return
+		}
+		if i == 400 {
+			u.t.Fatal("the dialog didn't close")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 // clickText clicks the visible button whose text contains text, inside the
 // element of class within.
 func (u *ui) clickText(within, text string) {
@@ -438,7 +467,7 @@ func TestUIEditor(t *testing.T) {
 	if got := text("notes/readme.txt"); got != "line one\nline TWO\n" || blobsNamed(f, "c", true)["notes/readme.txt"].snapshots != 1 {
 		t.Fatalf("saved: %q, snapshots %d", got, blobsNamed(f, "c", true)["notes/readme.txt"].snapshots)
 	}
-	u.click(topDialog + " [data-x]") // close the preview
+	u.closeTop() // the preview
 	u.click(`[data-tab="activity"]`)
 	u.click(`#hist [data-undo]`)
 	n = u.jobCount()
@@ -459,7 +488,7 @@ func TestUIEditor(t *testing.T) {
 	}
 	u.eval(`document.querySelector("#edText").value = "{\"a\": 1}\n"; document.querySelector("#edText").dispatchEvent(new Event("input", { bubbles: true })); true`)
 	u.click("#edCancel")
-	u.click(topDialog + " [data-x]")
+	u.closeTop() // the preview
 
 	// A CSV cell: only that value changes.
 	u.openPreview("table.csv")
