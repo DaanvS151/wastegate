@@ -1,0 +1,48 @@
+name: Bug report
+description: Something doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting. Please leave out account names, keys, SAS tokens and anything else private. Security issues go to the Security tab instead (Report a vulnerability).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Error messages and screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      placeholder: |
+        1. Sign in with …
+        2. Open an account with …
+        3. …
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: In the app under About Wastegate, or `wastegate --version`.
+      placeholder: "0.5.13"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows, macOS, Linux]
+    validations:
+      required: true
+  - type: dropdown
+    id: account
+    attributes:
+      label: Account kind
+      multiple: true
+      options: [Blob storage (flat), Data Lake (hierarchical namespace), Microsoft Fabric OneLake, Not about one account]
+  - type: dropdown
+    id: signin
+    attributes:
+      label: Sign-in method
+      options: [Azure CLI, Browser, Device code, Azure PowerShell or Developer CLI, Service principal, Managed identity, Account key, SAS, Connection string, Public container, Other]

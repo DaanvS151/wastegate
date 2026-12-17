@@ -28,11 +28,17 @@ type estateFake struct {
 	policy   map[string]string           // account → policy JSON, "" for none
 	later    bool                        // Monitor has published a newer figure
 	reads    map[string][2]int64         // account → 30 days of reads: operations, bytes
+	blobs    map[string]int64            // account → blob count
+	costs    string                      // Cost Management's answer to any query; "" for none
 }
 
 func (e *estateFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	p := r.URL.Path
+	if strings.HasSuffix(p, "/providers/Microsoft.CostManagement/query") && e.costs != "" {
+		fmt.Fprint(w, e.costs)
+		return
+	}
 	acct := p[strings.Index(p, "/storageAccounts/")+len("/storageAccounts/"):]
 	acct, _, _ = strings.Cut(acct, "/")
 	now := time.Now().UTC().Truncate(time.Hour)
@@ -65,7 +71,11 @@ func (e *estateFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				series = append(series, fmt.Sprintf(`{"metadatavalues":[{"name":{"value":"tier"},"value":%q},{"name":{"value":"blobtype"},"value":%q}],"data":[%s]}`, tier, bt, point(now, b)))
 			}
-			fmt.Fprintf(w, `{"value":[{"name":{"value":"BlobCapacity"},"timeseries":[%s]},{"name":{"value":"BlobCount"},"timeseries":[]}]}`, strings.Join(series, ","))
+			counts := ""
+			if n := e.blobs[acct]; n > 0 {
+				counts = fmt.Sprintf(`{"metadatavalues":[{"name":{"value":"tier"},"value":"Hot"},{"name":{"value":"blobtype"},"value":"BlockBlob"}],"data":[%s]}`, point(now, n))
+			}
+			fmt.Fprintf(w, `{"value":[{"name":{"value":"BlobCapacity"},"timeseries":[%s]},{"name":{"value":"BlobCount"},"timeseries":[%s]}]}`, strings.Join(series, ","), counts)
 		}
 	case strings.HasSuffix(p, "/blobServices/default"):
 		fmt.Fprint(w, e.svc[acct])
