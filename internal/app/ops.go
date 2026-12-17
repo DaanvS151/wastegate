@@ -10,6 +10,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"github.com/DaanvS151/wastegate/internal/listing"
 	"io"
 	"net/http"
 	"os"
@@ -286,7 +287,7 @@ func (a *app) apiJobStart(w http.ResponseWriter, r *http.Request) {
 		if t != "" {
 			t = strings.ToUpper(t[:1]) + t[1:]
 		}
-		if tierCode(t) == 0 || tierCode(t) == 5 {
+		if listing.TierCode(t) == 0 || listing.TierCode(t) == 5 {
 			fail(w, 400, fmt.Errorf("unknown tier %q", req.Tier))
 			return
 		}
@@ -508,7 +509,7 @@ func (a *app) runDelete(ctx context.Context, j *job, conn *connection, items []o
 			}
 			var failed atomic.Int64
 			c.walk(ctx, "", 16, []*walkTask{{cont: it.Cont, prefix: it.prefix()}}, walkFns{
-				page: func(t *walkTask, pg *blobPage) {
+				page: func(t *walkTask, pg *listing.Page) {
 					for _, b := range pg.Blobs {
 						if b.IsDir {
 							continue
@@ -576,7 +577,7 @@ func (o tierOpts) allows(from, target uint8, mod, now int64) bool {
 	if from == target {
 		return false
 	}
-	if len(o.From) > 0 && from != 255 && !slices.ContainsFunc(o.From, func(t string) bool { return tierCode(t) == from }) {
+	if len(o.From) > 0 && from != 255 && !slices.ContainsFunc(o.From, func(t string) bool { return listing.TierCode(t) == from }) {
 		return false
 	}
 	if from == 4 && target != 4 && !o.Rehydrate {
@@ -593,13 +594,13 @@ func (o tierOpts) allows(from, target uint8, mod, now int64) bool {
 
 func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opItem, tier, priority string, opts tierOpts, rec *actionRec) error {
 	c := conn.client
-	target := tierCode(tier)
+	target := listing.TierCode(tier)
 	p := newPool(32)
 	now := time.Now().Unix()
 	var ch treeChange
 	var rehydrating atomic.Int64
 	set := func(cont, name string, size int64, from, btype uint8, mod int64) {
-		if btype != blockBlob || !opts.allows(from, target, mod, now) {
+		if btype != listing.BlockBlob || !opts.allows(from, target, mod, now) {
 			j.skip(size)
 			return
 		}
@@ -614,8 +615,8 @@ func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opI
 				return
 			}
 			fromName := ""
-			if from < uint8(len(tierNames)) {
-				fromName = tierNames[from]
+			if from < uint8(len(listing.TierNames)) {
+				fromName = listing.TierNames[from]
 			}
 			rec.record(change{Cont: cont, Name: name, Size: size, From: fromName, To: tier})
 			j.add(1, size)
@@ -627,7 +628,7 @@ func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opI
 		}
 		if it.Kind == "file" {
 			a.mu.RLock()
-			var from, btype uint8 = 255, blockBlob
+			var from, btype uint8 = 255, listing.BlockBlob
 			var mod int64
 			known := false
 			if a.res != nil {
@@ -638,7 +639,7 @@ func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opI
 			a.mu.RUnlock()
 			if !known { // not in the tree (yet): ask Azure, so the rules and undo know where it was
 				if h, err := c.blobProps(ctx, it.Cont, it.Path); err == nil {
-					from = tierCode(h.Get("x-ms-access-tier"))
+					from = listing.TierCode(h.Get("x-ms-access-tier"))
 					if t := h.Get("x-ms-blob-type"); t != "" && t != "BlockBlob" {
 						btype = 0
 					}
@@ -652,7 +653,7 @@ func (a *app) runTier(ctx context.Context, j *job, conn *connection, items []opI
 			continue
 		}
 		c.walk(ctx, "", 16, []*walkTask{{cont: it.Cont, prefix: it.prefix()}}, walkFns{
-			page: func(t *walkTask, pg *blobPage) {
+			page: func(t *walkTask, pg *listing.Page) {
 				for _, b := range pg.Blobs {
 					if !b.IsDir {
 						set(it.Cont, b.Name, b.Size, b.Tier, b.BlobType, b.Modified)
@@ -757,7 +758,7 @@ func (a *app) runDownload(ctx context.Context, j *job, conn *connection, items [
 			}
 			prefix := it.prefix()
 			c.walk(ctx, "", 16, []*walkTask{{cont: it.Cont, prefix: prefix}}, walkFns{
-				page: func(t *walkTask, pg *blobPage) {
+				page: func(t *walkTask, pg *listing.Page) {
 					for _, b := range pg.Blobs {
 						if !b.IsDir {
 							get(it.Cont, b.Name, b.Size, b.Modified, safeJoin(dest, top+"/"+strings.TrimPrefix(b.Name, prefix)))
@@ -924,7 +925,7 @@ func writeZip(ctx context.Context, c *blobClient, w io.Writer, items []opItem) e
 				top = baseName(it.Path)
 			}
 			prefix := it.prefix()
-			c.walk(ctx, "", 16, []*walkTask{{cont: it.Cont, prefix: prefix}}, walkFns{page: func(t *walkTask, pg *blobPage) {
+			c.walk(ctx, "", 16, []*walkTask{{cont: it.Cont, prefix: prefix}}, walkFns{page: func(t *walkTask, pg *listing.Page) {
 				mu.Lock()
 				for _, b := range pg.Blobs {
 					if !b.IsDir {
@@ -1228,7 +1229,7 @@ func (a *app) apiExport(w http.ResponseWriter, r *http.Request) {
 					if p != "" {
 						full = p + "/" + name
 					}
-					cw.Write([]string{n.cont, full, i64(rc.size), date(rc.mod), date(rc.created), tierNames[rc.tier], types[rc.btype%3], state})
+					cw.Write([]string{n.cont, full, i64(rc.size), date(rc.mod), date(rc.created), listing.TierNames[rc.tier], types[rc.btype%3], state})
 				})
 				for _, d := range n.dirs {
 					walk(d)
@@ -1244,7 +1245,7 @@ func (a *app) apiExport(w http.ResponseWriter, r *http.Request) {
 				if p != "" {
 					full = p + "/" + f.name
 				}
-				cw.Write([]string{n.cont, full, i64(f.size), date(f.mod), date(f.created), tierNames[f.tier], types[f.btype%3], "current"})
+				cw.Write([]string{n.cont, full, i64(f.size), date(f.mod), date(f.created), listing.TierNames[f.tier], types[f.btype%3], "current"})
 			}
 			for _, d := range n.dirs {
 				walk(d)

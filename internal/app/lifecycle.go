@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/DaanvS151/wastegate/internal/listing"
 	"net/http"
 	"sort"
 	"strings"
@@ -192,7 +193,7 @@ func simulateLifecycle(root *node, ix *blobIndex, rules []lcRule, measured bool,
 			}
 		}
 		ix.each(n.idx, &buf, func(rc *record) {
-			if rc.btype != blockBlob { // the policy's blobTypes filter: page and append blobs aren't touched
+			if rc.btype != listing.BlockBlob { // the policy's blobTypes filter: page and append blobs aren't touched
 				return
 			}
 			name := rc.name

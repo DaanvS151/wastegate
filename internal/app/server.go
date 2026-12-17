@@ -111,7 +111,7 @@ func newApp(cfg *config, workers, topFiles, maxNodes int) *app {
 // ---------- HTTP plumbing ----------
 
 // shutdown deletes the scan's index file before the process ends.
-func throttleCount(c *blobClient) int { _, _, n := c.lim.state(); return n }
+func throttleCount(c *blobClient) int { _, _, n := c.lim.State(); return n }
 
 // hiddenMeasured says whether a scan listed what listings hide by default.
 // Versions count only where the account can list them (see blobClient.noVersions).
@@ -355,7 +355,7 @@ func (a *app) scanState() map[string]any {
 	}
 	s := a.run.s
 	el := time.Since(a.run.started).Seconds()
-	limit, maxLimit, throttles := s.c.lim.state()
+	limit, maxLimit, throttles := s.c.lim.State()
 	return map[string]any{
 		"running": true, "blobs": s.blobs.Load(), "bytes": s.bytes.Load(), "folders": s.dirs.Load(),
 		"requests": s.reqs.Load(), "errors": s.errs.Load(), "seconds": el, "estimate": a.run.estimate,

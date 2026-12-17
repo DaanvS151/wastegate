@@ -12,6 +12,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/DaanvS151/wastegate/internal/listing"
 	"io"
 	"net/http"
 	"net/url"
@@ -24,7 +25,9 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
+	"github.com/DaanvS151/wastegate/internal/limiter"
 )
 
 const apiVersion = "2023-11-03"
@@ -40,7 +43,7 @@ type blobClient struct {
 	// noVersions is set when the account refuses to list versions (Data Lake
 	// accounts do): listings then go on without them.
 	noVersions atomic.Bool
-	lim        *limiter // listings in flight, adapted to how busy Azure says it is
+	lim        *limiter.Limiter // listings in flight, adapted to how busy Azure says it is
 
 	oneLake bool            // Microsoft Fabric OneLake: folders list through DFS
 	skip    map[string]bool // container/prefix/ of folders not to list (OneLake shortcuts)
@@ -68,7 +71,7 @@ func withoutVersions(include string) string {
 // transient says whether a listing error is worth trying again: network
 // failures, throttling and server errors, not refusals.
 func transient(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, errTokenTooLong) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, listing.ErrTokenTooLong) {
 		return false
 	}
 	var re *azcore.ResponseError
@@ -83,8 +86,8 @@ func newBlobClient(account, base, sas string, auth policy.Policy, jobs int) *blo
 	tr.MaxIdleConns = jobs * 2
 	tr.MaxIdleConnsPerHost = jobs * 2
 	tr.ResponseHeaderTimeout = 2 * time.Minute
-	lim := newLimiter(jobs)
-	perRetry := []policy.Policy{throttleWatch{lim}}
+	lim := limiter.New(jobs)
+	perRetry := []policy.Policy{lim.Policy()}
 	if auth != nil {
 		perRetry = append(perRetry, auth)
 	}
@@ -209,10 +212,10 @@ func (c *blobClient) listContainers(ctx context.Context, marker string) (*contai
 // listBlobs returns one page of blobs under prefix: with delim, only the blobs
 // directly in that folder plus its sub-folders. A connection that breaks while
 // the body streams in is retried here; the pipeline retries everything else.
-func (c *blobClient) listBlobs(ctx context.Context, cont, prefix, marker, include string, delim bool) (*blobPage, error) {
+func (c *blobClient) listBlobs(ctx context.Context, cont, prefix, marker, include string, delim bool) (*listing.Page, error) {
 	if c.oneLake {
 		if !delim {
-			return &blobPage{}, nil // no versions or snapshots in OneLake
+			return &listing.Page{}, nil // no versions or snapshots in OneLake
 		}
 		return c.listDFS(ctx, cont, prefix, marker)
 	}
@@ -235,7 +238,7 @@ func (c *blobClient) listBlobs(ctx context.Context, cont, prefix, marker, includ
 	u := c.urlFor(c.base, cont, "", q)
 	var err error
 	for try := 0; try < 3; try++ {
-		var p *blobPage
+		var p *listing.Page
 		if p, err = c.listPage(ctx, u); err == nil { // err is the loop's: the last one is returned
 			return p, nil
 		}
@@ -247,7 +250,7 @@ func (c *blobClient) listBlobs(ctx context.Context, cont, prefix, marker, includ
 			}
 			return nil, err
 		}
-		if ctx.Err() != nil || errors.Is(err, errTokenTooLong) {
+		if ctx.Err() != nil || errors.Is(err, listing.ErrTokenTooLong) {
 			return nil, err
 		}
 	}
@@ -259,7 +262,7 @@ func (c *blobClient) listBlobs(ctx context.Context, cont, prefix, marker, includ
 // a folder for the pipeline's minutes-long limit meant for big downloads.
 var listTimeout = 90 * time.Second
 
-func (c *blobClient) listPage(ctx context.Context, u string) (*blobPage, error) {
+func (c *blobClient) listPage(ctx context.Context, u string) (*listing.Page, error) {
 	actx, cancel := context.WithTimeout(ctx, listTimeout)
 	defer cancel()
 	resp, err := c.do(actx, http.MethodGet, u, nil)
@@ -269,8 +272,8 @@ func (c *blobClient) listPage(ctx context.Context, u string) (*blobPage, error) 
 	defer resp.Body.Close()
 	br := c.readers.Get().(*bufio.Reader)
 	br.Reset(resp.Body)
-	p := &blobPage{Blobs: make([]blobItem, 0, 64)}
-	err = parseBlobPage(br, p)
+	p := &listing.Page{Blobs: make([]listing.Blob, 0, 64)}
+	err = listing.Parse(br, p)
 	br.Reset(nil)
 	c.readers.Put(br)
 	if err != nil && ctx.Err() == nil && actx.Err() != nil {
@@ -289,7 +292,7 @@ type walkTask struct {
 
 type walkFns struct {
 	child func(parent *walkTask, prefix string) *walkTask // nil: same v as the parent
-	page  func(t *walkTask, p *blobPage)
+	page  func(t *walkTask, p *listing.Page)
 	fail  func(t *walkTask, err error)
 }
 
@@ -317,11 +320,11 @@ func (c *blobClient) walk(ctx context.Context, include string, workers int, root
 }
 
 // listLimited lists one page, holding a slot of the adaptive limiter while it does.
-func (c *blobClient) listLimited(ctx context.Context, cont, prefix, marker, include string) (*blobPage, error) {
-	if !c.lim.acquire(ctx) {
+func (c *blobClient) listLimited(ctx context.Context, cont, prefix, marker, include string) (*listing.Page, error) {
+	if !c.lim.Acquire(ctx) {
 		return nil, context.Cause(ctx)
 	}
-	defer c.lim.release()
+	defer c.lim.Release()
 	return c.listBlobs(ctx, cont, prefix, marker, include, true)
 }
 
@@ -486,8 +489,8 @@ func (c *blobClient) blockList(ctx context.Context, cont, name string) (count in
 }
 
 // versions lists the versions, snapshots and soft-deleted copies of one blob.
-func (c *blobClient) versions(ctx context.Context, cont, name string) ([]blobItem, error) {
-	var out []blobItem
+func (c *blobClient) versions(ctx context.Context, cont, name string) ([]listing.Blob, error) {
+	var out []listing.Blob
 	for marker := ""; ; {
 		p, err := c.listBlobs(ctx, cont, name, marker, "versions,snapshots,deleted", false)
 		if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/DaanvS151/wastegate/internal/listing"
 	"net/http"
 	"net/url"
 	"path"
@@ -267,7 +268,7 @@ func shortcutTarget(t map[string]json.RawMessage) string {
 
 // listDFS lists one folder through the Data Lake API, as a Blob listing page:
 // files as blobs, sub-folders as prefixes.
-func (c *blobClient) listDFS(ctx context.Context, cont, prefix, marker string) (*blobPage, error) {
+func (c *blobClient) listDFS(ctx context.Context, cont, prefix, marker string) (*listing.Page, error) {
 	q := url.Values{"resource": {"filesystem"}, "recursive": {"false"}, "maxResults": {"5000"}}
 	if dir := strings.TrimSuffix(prefix, "/"); dir != "" {
 		q.Set("directory", dir)
@@ -283,7 +284,7 @@ func (c *blobClient) listDFS(ctx context.Context, cont, prefix, marker string) (
 		// Items without OneLake data (reports, semantic models, eventstreams)
 		// refuse a listing of their folder: they hold nothing to count.
 		if s := statusOf(err); (s == 400 || s == 403 || s == 404) && noOneLakeData(prefix) {
-			return &blobPage{}, nil
+			return &listing.Page{}, nil
 		}
 		return nil, err
 	}
@@ -304,8 +305,8 @@ func (c *blobClient) listDFS(ctx context.Context, cont, prefix, marker string) (
 		}
 		return nil, err
 	}
-	p := &blobPage{Blobs: make([]blobItem, 0, len(body.Paths)), NextMarker: resp.Header.Get("x-ms-continuation")}
-	hot := tierCode("Hot")
+	p := &listing.Page{Blobs: make([]listing.Blob, 0, len(body.Paths)), NextMarker: resp.Header.Get("x-ms-continuation")}
+	hot := listing.TierCode("Hot")
 	for _, e := range body.Paths {
 		if e.IsDirectory == "true" {
 			// OneLake shows a Delta table to Iceberg engines through a metadata
@@ -319,7 +320,7 @@ func (c *blobClient) listDFS(ctx context.Context, cont, prefix, marker string) (
 			p.Prefixes = append(p.Prefixes, e.Name+"/")
 			continue
 		}
-		b := blobItem{Name: e.Name, Tier: hot, BlobType: 1}
+		b := listing.Blob{Name: e.Name, Tier: hot, BlobType: 1}
 		b.Size, _ = strconv.ParseInt(e.ContentLength, 10, 64)
 		if t, err := http.ParseTime(e.LastModified); err == nil {
 			b.Modified = t.Unix()

@@ -8,6 +8,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/DaanvS151/wastegate/internal/parquet"
 	"io"
 	"net/http"
 	"path"
@@ -38,7 +39,7 @@ type preview struct {
 	Truncated bool          `json:"truncated,omitempty"` // only the start of the file is shown
 	Encoding  string        `json:"encoding,omitempty"`
 	Gzip      bool          `json:"gzip,omitempty"`
-	Parquet   *parquetInfo  `json:"parquet,omitempty"`
+	Parquet   *parquet.Info `json:"parquet,omitempty"`
 	Sheet     *sheetPreview `json:"sheet,omitempty"`
 	Note      string        `json:"note,omitempty"`
 	ETag      string        `json:"etag,omitempty"`

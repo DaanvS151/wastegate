@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"context"
 	"errors"
+	"github.com/DaanvS151/wastegate/internal/listing"
 	"regexp"
 	"sort"
 	"strconv"
@@ -15,7 +16,7 @@ import (
 )
 
 const (
-	nTiers = 6 // see tierCode
+	nTiers = 6 // see listing.TierCode
 	nAges  = 6 // see ageBucket
 	nHid   = 4 // see hidLabels
 )
@@ -33,7 +34,7 @@ var hidLabels = [nHid]string{"Previous versions", "Versions of deleted blobs", "
 // hiddenCat says which hidden category a listed item belongs to, or -1 for a
 // current blob. Previous versions are split into hidVersions and
 // hidVersionsDeleted later, once it is known whether their blob still exists.
-func hiddenCat(b *blobItem) int {
+func hiddenCat(b *listing.Blob) int {
 	switch {
 	case b.Deleted:
 		return hidDeleted
@@ -245,7 +246,7 @@ func (n *node) addExt(ext string, size int64) {
 	n.exts = append(n.exts, extStat{strings.Clone(ext), size, 1})
 }
 
-func (n *node) addFile(b *blobItem, rel string, k int, now int64) {
+func (n *node) addFile(b *listing.Blob, rel string, k int, now int64) {
 	age := ageBucket(b.Modified, now)
 	use := age
 	if b.Accessed > b.Modified {
@@ -397,7 +398,7 @@ func (s *scanner) run(ctx context.Context, roots []*node, workers int) {
 	s.c.walk(ctx, s.include, workers, tasks, fns, &s.reqs)
 }
 
-func (s *scanner) page(t *walkTask, p *blobPage) {
+func (s *scanner) page(t *walkTask, p *listing.Page) {
 	n := t.v.(*node)
 	var pageBytes, pageCount int64
 	var dupCand []int

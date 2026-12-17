@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/binary"
 	"errors"
+	"github.com/DaanvS151/wastegate/internal/listing"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,7 +98,7 @@ func (x *blobIndex) add(buf []byte) (span, bool) {
 	return span{off, int32(len(buf))}, true
 }
 
-func recFlags(b *blobItem) uint8 {
+func recFlags(b *listing.Blob) uint8 {
 	var f uint8
 	if b.Deleted {
 		f |= recDeleted
@@ -110,7 +111,7 @@ func recFlags(b *blobItem) uint8 {
 	return f
 }
 
-func appendRecord(buf []byte, rel string, b *blobItem) []byte {
+func appendRecord(buf []byte, rel string, b *listing.Blob) []byte {
 	buf = binary.AppendUvarint(buf, uint64(len(rel)))
 	buf = append(buf, rel...)
 	buf = binary.AppendUvarint(buf, uint64(b.Size))

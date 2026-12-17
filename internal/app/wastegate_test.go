@@ -1653,7 +1653,7 @@ func TestAdaptiveConcurrency(t *testing.T) {
 	s.run(ctx, []*node{root}, 64)
 	finalize(root)
 	want, blobs, _ := expectations(data, "media", "")
-	limit, _, throttles := c.lim.state()
+	limit, _, throttles := c.lim.State()
 	if root.total.size != want || root.total.count != blobs || s.errs.Load() != 0 {
 		t.Errorf("got %d bytes in %d blobs with %d failed folders; want %d in %d", root.total.size, root.total.count, s.errs.Load(), want, blobs)
 	}
@@ -2089,7 +2089,7 @@ func TestSchemaDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newF, err := os.ReadFile("testdata/pq/plain_snappy_v1.parquet")
+	newF, err := os.ReadFile("../parquet/testdata/pq/plain_snappy_v1.parquet")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2660,10 +2660,10 @@ func lakeData(t *testing.T, now time.Time) []*fakeBlob {
 		file(fmt.Sprintf("raw/orders/2026-0%d.parquet", i+1), "testdata/sample.parquet", now.AddDate(0, 0, -60+i*7))
 	}
 	for i := 0; i < 3; i++ {
-		file(fmt.Sprintf("raw/orders/2026-0%d.parquet", i+5), "testdata/pq/dict_snappy_v1.parquet", now.AddDate(0, 0, -25+i*7))
+		file(fmt.Sprintf("raw/orders/2026-0%d.parquet", i+5), "../parquet/testdata/pq/dict_snappy_v1.parquet", now.AddDate(0, 0, -25+i*7))
 	}
 	file("files/sample.xlsx", "testdata/sample.xlsx", now.Add(-24*time.Hour))
-	file("files/types.parquet", "testdata/pq/plain_snappy_v1.parquet", now.Add(-24*time.Hour))
+	file("files/types.parquet", "../parquet/testdata/pq/plain_snappy_v1.parquet", now.Add(-24*time.Hour))
 	return out
 }
 

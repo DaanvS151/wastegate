@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/DaanvS151/wastegate/internal/parquet"
 	"net/http"
 	"sort"
 	"strings"
@@ -59,7 +60,7 @@ type driftReport struct {
 	Millis      int64 `json:"millis"`
 }
 
-func colType(c parquetColumn) string {
+func colType(c parquet.ColumnInfo) string {
 	t := c.Type
 	if c.Logical != "" {
 		t += " (" + c.Logical + ")"
@@ -86,7 +87,7 @@ func footerSchema(ctx context.Context, c *blobClient, cont, name string, size in
 	}
 	fl := int64(binary.LittleEndian.Uint32(b[len(b)-8:]))
 	if fl+8 > size {
-		return nil, read, errThrift
+		return nil, read, parquet.ErrMalformed
 	}
 	if fl+8 > int64(len(b)) {
 		if b, _, _, err = c.rangeRead(ctx, cont, name, size-8-fl, fl+8); err != nil {
@@ -94,7 +95,7 @@ func footerSchema(ctx context.Context, c *blobClient, cont, name string, size in
 		}
 		read += int64(len(b))
 	}
-	info, err := parseParquetFooter(b[len(b)-8-int(fl) : len(b)-8])
+	info, err := parquet.ParseInfo(b[len(b)-8-int(fl) : len(b)-8])
 	if err != nil {
 		return nil, read, err
 	}
