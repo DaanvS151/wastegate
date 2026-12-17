@@ -32,7 +32,7 @@ func (f *fakeCostManagement) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f.forbid.Load() {
-		http.Error(w, `{"error":{"code":"AuthorizationFailed"}}`, 403)
+		http.Error(w, `{"error":{"code":"AuthorizationFailed"}}`, http.StatusForbidden)
 		return
 	}
 	if f.throttle.Load() {
@@ -41,7 +41,7 @@ func (f *fakeCostManagement) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h, v = f.waitHeader, f.waitSecs
 		}
 		w.Header().Set(h, v)
-		http.Error(w, `{"error":{"code":"429","message":"Too many requests"}}`, 429)
+		http.Error(w, `{"error":{"code":"429","message":"Too many requests"}}`, http.StatusTooManyRequests)
 		return
 	}
 	var q struct {

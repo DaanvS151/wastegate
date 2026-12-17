@@ -35,7 +35,6 @@ type app struct {
 	workers     int
 	topFiles    int
 	maxNodes    int
-	exitOnClose bool
 
 	mu          sync.RWMutex
 	spec        authSpec
