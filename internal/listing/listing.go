@@ -1,7 +1,7 @@
 // Package listing parses Azure Blob Storage's List Blobs responses.
 //
 // The XML is regular and machine written, so a tag scanner over
-// bufio.Reader.ReadSlice is far faster than encoding/xml (about 16 times) and
+// bufio.Reader.ReadSlice is far faster than encoding/xml (about 15 times) and
 // allocates only the strings it keeps.
 package listing
 
