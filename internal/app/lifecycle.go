@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/DaanvS151/wastegate/internal/listing"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/DaanvS151/wastegate/internal/listing"
 )
 
 // Lifecycle rules: build Azure lifecycle management rules, simulate them

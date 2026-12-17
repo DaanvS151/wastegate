@@ -10,7 +10,6 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
-	"github.com/DaanvS151/wastegate/internal/listing"
 	"io"
 	"net/http"
 	"os"
@@ -24,6 +23,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/DaanvS151/wastegate/internal/listing"
 )
 
 // opItem is one file, folder or container the user picked.

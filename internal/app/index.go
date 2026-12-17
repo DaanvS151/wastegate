@@ -3,12 +3,13 @@ package app
 import (
 	"encoding/binary"
 	"errors"
-	"github.com/DaanvS151/wastegate/internal/listing"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/DaanvS151/wastegate/internal/listing"
 )
 
 // blobIndex keeps a record of every blob a scan lists, in a temporary file, so
