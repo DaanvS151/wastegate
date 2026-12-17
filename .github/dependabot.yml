@@ -1,0 +1,19 @@
+# Keeps Go modules and the workflows' actions current: one pull request a week
+# for each, grouped, so CI checks every update before it lands.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go-modules:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
