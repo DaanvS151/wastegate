@@ -1,7 +1,7 @@
 ﻿# Builds Wastegate into dist\:
 #   Wastegate.exe        the portable app: double-click to run, no console, no install
 #   wastegate-cli.exe    the same program as a console app, for scripts ("report" mode)
-#   -All                 also macOS (Apple silicon and Intel) and Linux builds
+#   -All                 also macOS (Apple silicon and Intel) and Linux builds, not released yet
 # Needs Go. The icon and version info need rc.exe (Windows SDK) and cvtres.exe
 # (MSVC build tools); without them the exe is built without an icon.
 param([string]$Version = "0.6.0", [switch]$All)

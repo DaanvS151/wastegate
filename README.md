@@ -20,7 +20,7 @@
 - **Insights, measured.** What changed since the last scan, billed cost by meter, hidden data (versions, snapshots, soft-deleted) reconciled with Azure Monitor, duplicates, data health, Delta tables and what VACUUM would remove.
 - **Act safely.** Tier changes, deletes, uploads, edits and lifecycle rules are previewed and confirmed first, recorded blob by blob, and undoable from History.
 - **Microsoft Fabric.** Browse and analyse OneLake Lakehouses and Warehouses, read-only.
-- **One small file.** A portable 11 MB app with no runtime to install, for Windows, macOS and Linux. It runs locally and keeps no secrets.
+- **One small file.** A portable 11 MB Windows app with no runtime to install. It runs locally and keeps no secrets.
 
 <table>
   <tr>
@@ -37,7 +37,7 @@ The screenshots show a made-up company: every name and figure in them is invente
 
 ## Install
 
-**Windows.** Paste this into PowerShell:
+Wastegate runs on Windows 10 and 11. Paste this into PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/DaanvS151/wastegate/main/install.ps1 | iex
@@ -45,19 +45,7 @@ irm https://raw.githubusercontent.com/DaanvS151/wastegate/main/install.ps1 | iex
 
 It installs `Wastegate.exe` and `wastegate-cli.exe` for the current user (no admin rights), checks both against the release's SHA-256 sums, adds shortcuts, and starts Wastegate. Run it again to update. [Installing and running](docs/install.md) covers uninstalling, scripted installs and portable mode.
 
-**macOS and Linux.** Paste this into a terminal:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/DaanvS151/wastegate/main/install.sh | sh
-```
-
-It installs the build for your machine (Apple silicon, Intel or Linux x64) as `~/.local/bin/wastegate`, checked the same way. Run `wastegate`: it opens in an Edge or Chrome app window, or your default browser.
-
-**With Go:**
-
-```sh
-go install github.com/DaanvS151/wastegate@latest
-```
+**Linux and macOS** are planned. Wastegate is written to be portable and its tests already run on Linux, but there are no release builds for either yet.
 
 ## Quick start
 
@@ -67,10 +55,10 @@ go install github.com/DaanvS151/wastegate@latest
 
 From a terminal:
 
-```sh
-wastegate mystorageacct                        # open and scan right away
-wastegate mystorageacct/backups/sql            # one container or folder
-wastegate report mystorageacct -o report.html  # no window: a self-contained HTML report
+```powershell
+Wastegate.exe mystorageacct                             # open and scan right away
+Wastegate.exe mystorageacct/backups/sql                 # one container or folder
+wastegate-cli.exe report mystorageacct -o report.html   # no window: a self-contained HTML report
 ```
 
 ## Permissions

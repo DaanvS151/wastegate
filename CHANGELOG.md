@@ -9,14 +9,13 @@ Notable changes to Wastegate, newest first. Versions follow [semantic versioning
 The first release as a public open-source project.
 
 ### Added
-- A one-line installer for macOS and Linux, `install.sh`, which checks the download against `SHA256SUMS` like the Windows one.
-- Every release file is run on its own operating system before it's published (Linux, macOS on Apple silicon and on Intel through Rosetta, Windows): version, reports, and the app with its page in a real browser.
-- Installation and file locations for macOS and Linux in the docs.
+- Every release's Windows build is run as it ships before it's published: its version, its reports, and the app with its page in a real browser.
 
 ### Changed
+- Releases are for Windows only, for now. Earlier releases also had Linux and macOS builds that hadn't been tested on those systems; Linux and macOS support is planned.
 - The repository is restructured: a thin `wastegate` command, the application in `internal/app`, the interface in `web/`, and the listing parser, Parquet reader and rate limiter as packages of their own. `go install github.com/DaanvS151/wastegate@latest` now works.
 - The documentation moved from one long README into `docs/`, with new screenshots of a made-up company.
-- CI checks every pull request on Windows, Linux and macOS: formatting, vet, staticcheck, govulncheck, every test with the interface tests required, and the race detector.
+- CI checks every pull request on Windows and Linux: formatting, vet, staticcheck, govulncheck, every test with the interface tests required, and the race detector.
 - Releases check that the tag matches the app's version, and carry their changelog section as release notes.
 
 ### Fixed

@@ -28,7 +28,7 @@ Wastegate is one Go module with no build step for its interface. The app has two
 | `docs/` | user documentation and screenshots |
 | `winres/`, `rsrc_windows_amd64.syso` | the Windows icon, version info and manifest |
 | `build.ps1` | the release build: every platform, and `SHA256SUMS` |
-| `install.ps1`, `install.sh` | the one-line installers: Windows; macOS and Linux |
+| `install.ps1` | the one-line Windows installer |
 
 Inside `internal/app`:
 
@@ -50,7 +50,7 @@ Inside `internal/app`:
 
 ```powershell
 .\build.ps1            # dist\Wastegate.exe, dist\wastegate-cli.exe and a zip
-.\build.ps1 -All       # also macOS (Apple silicon, Intel) and Linux
+.\build.ps1 -All       # also macOS (Apple silicon, Intel) and Linux, not released yet
 .\build.ps1 -Version 1.2.3
 ```
 
@@ -75,7 +75,7 @@ go test -run XXX -bench . -benchmem ./internal/listing          # parser benchma
 
 ## Before you open a pull request
 
-CI runs these on every pull request, on Windows, Linux and macOS:
+CI runs these on every pull request, on Windows and Linux:
 
 ```sh
 gofmt -l .                                                 # prints nothing
@@ -118,9 +118,11 @@ git tag v1.2.3
 git push origin v1.2.3
 ```
 
-The release workflow checks that `main.go` has the tag's version and `CHANGELOG.md` has notes for it, runs every test with the browser required, builds every platform with `build.ps1 -All`, and publishes the release with that version's changelog section as its notes, and `SHA256SUMS`, which `install.ps1` checks every download against.
+The release workflow checks that `main.go` has the tag's version and `CHANGELOG.md` has notes for it, runs every test with the browser required, builds the Windows files with `build.ps1`, runs `wastegate-cli.exe` as it ships (`TestShippedBinary`), and publishes the release with that version's changelog section as its notes, and `SHA256SUMS`, which `install.ps1` checks every download against.
 
 ## Ideas
+
+- **Linux and macOS releases.** The code is portable: the tests pass on Linux, and `TestShippedBinary` has passed with the Linux build and both macOS builds (Apple silicon, and Intel through Rosetta) on GitHub's runners. What's missing is a release pipeline for them, an installer (a `curl | sh` one, checked against `SHA256SUMS`, is in the history at commit `fb9d11b`), and testing on real machines.
 
 - **VACUUM runner.** From each Delta table's log, Wastegate already knows which files no version within the retention period uses. A runner could write the exact `VACUUM` command for each table (for Spark, Databricks or Fabric), or remove those files itself after a listed preview and a typed confirmation. It needs the same safeguards as other deletes, since removed table files can't come back once soft delete has expired.
 

@@ -1,8 +1,8 @@
 # Publishes a release when a version tag is pushed (git tag v1.2.3; git push origin v1.2.3).
 # Nothing is published unless every step passes:
 #   1. the tag matches main.go's version, and CHANGELOG.md has notes for it;
-#   2. CI: lint, every test on Windows, Linux and macOS, and the release files
-#      built once and run on their own operating systems (ci.yml, package.yml);
+#   2. CI: lint, every test on Windows and Linux, and the Windows release files
+#      built and run as they ship (ci.yml, package.yml);
 #   3. the release is created with those exact files, their SHA256SUMS (which
 #      install.ps1 checks), and the version's changelog section as its notes.
 name: Release
@@ -66,6 +66,4 @@ jobs:
           sha256sum -c SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Wastegate $VERSION" \
             --notes-file ../notes/notes.md \
-            Wastegate.exe wastegate-cli.exe SHA256SUMS \
-            wastegate-macos-arm64 wastegate-macos-x64 wastegate-linux-x64 \
-            "Wastegate-$VERSION-windows-x64.zip"
+            Wastegate.exe wastegate-cli.exe SHA256SUMS "Wastegate-$VERSION-windows-x64.zip"

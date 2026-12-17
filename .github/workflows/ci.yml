@@ -1,8 +1,8 @@
 # Checks every push to main and every pull request: formatting, vet,
-# staticcheck and known vulnerabilities; every test on Windows, Linux and macOS,
-# the interface tests in a real browser included; and the release files, built
-# once and run on their own operating systems (package.yml). release.yml calls
-# it with the tag's version before it publishes anything.
+# staticcheck and known vulnerabilities; every test on Windows and Linux, the
+# interface tests in a real browser included, and the race detector on Linux;
+# and the Windows release files, built and run as they ship (package.yml).
+# release.yml calls it with the tag's version before it publishes anything.
 name: CI
 
 on:
@@ -49,14 +49,11 @@ jobs:
       - name: Interface script
         run: node --check web/app.js
 
-      - name: Installer script
-        run: shellcheck -s sh install.sh
-
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
