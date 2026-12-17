@@ -430,13 +430,3 @@ func monitorTier(s string) uint8 {
 	}
 	return 5
 }
-
-// findAccount looks an account up by name in Resource Graph.
-func (a *armClient) findAccount(ctx context.Context, name string, all []accountInfo) *accountInfo {
-	for i := range all {
-		if strings.EqualFold(all[i].Name, name) {
-			return &all[i]
-		}
-	}
-	return nil
-}

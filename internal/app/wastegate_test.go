@@ -1515,7 +1515,7 @@ func TestUpload(t *testing.T) {
 		name, tier string
 		data       []byte
 	}{{"a/small.csv", "", small}, {"a/b/big.parquet", "Cool", big}} {
-		n, err := uploadStream(ctx, c, "up", tc.name, bytes.NewReader(tc.data), int64(len(tc.data)), tc.tier, false)
+		n, _, _, err := uploadStream(ctx, c, "up", tc.name, bytes.NewReader(tc.data), int64(len(tc.data)), tc.tier, false)
 		if err != nil || n != int64(len(tc.data)) {
 			t.Fatalf("%s: %d bytes, %v", tc.name, n, err)
 		}
@@ -1534,13 +1534,13 @@ func TestUpload(t *testing.T) {
 		if strings.HasSuffix(name, "parquet") {
 			data = big
 		}
-		_, err := uploadStream(ctx, c, "up", name, bytes.NewReader(data), int64(len(data)), "", false)
+		_, _, _, err := uploadStream(ctx, c, "up", name, bytes.NewReader(data), int64(len(data)), "", false)
 		var re *azcore.ResponseError
 		if !errors.As(err, &re) || (re.StatusCode != 409 && re.StatusCode != 412) {
 			t.Errorf("%s again without replace: %v", name, err)
 		}
 	}
-	if _, err := uploadStream(ctx, c, "up", "a/small.csv", bytes.NewReader([]byte("new\n")), 4, "", true); err != nil {
+	if _, _, _, err := uploadStream(ctx, c, "up", "a/small.csv", bytes.NewReader([]byte("new\n")), 4, "", true); err != nil {
 		t.Errorf("replace: %v", err)
 	}
 	if _, b := f.find("up", "a/small.csv"); string(b.data) != "new\n" {
@@ -1914,7 +1914,7 @@ func TestOneLake(t *testing.T) {
 	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.Path)
 		if r.Header.Get("Authorization") != "Bearer fake-token" {
-			http.Error(w, "no token", 401)
+			http.Error(w, "no token", http.StatusUnauthorized)
 			return
 		}
 		switch {
@@ -2409,7 +2409,7 @@ func TestAppFlow(t *testing.T) {
 		t.Fatalf("connect: %d", code)
 	}
 	ac.waitScan()
-	r, folders := ac.tree()
+	r, _ := ac.tree()
 	wantBytes, wantBlobs, _ := expectations(data, "", "")
 	if num(r.Meta["bytes"]) != wantBytes || num(r.Meta["blobs"]) != wantBlobs {
 		t.Fatalf("tree: %v/%v, want %d/%d", r.Meta["bytes"], r.Meta["blobs"], wantBytes, wantBlobs)
@@ -2498,7 +2498,7 @@ func TestAppFlow(t *testing.T) {
 	if _, b := f.find("media", "docs/a.txt"); b.tier != "Archive" {
 		t.Errorf("tier not changed: %q", b.tier)
 	}
-	_, folders = ac.tree()
+	_, folders := ac.tree()
 	if d := folders["/acct/media/docs"]; d == nil || d.T[4] != d.S {
 		t.Errorf("tree tiers after the change: %+v", d)
 	}

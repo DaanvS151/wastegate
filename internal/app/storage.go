@@ -465,11 +465,6 @@ func (c *blobClient) blobTags(ctx context.Context, cont, name string) ([][2]stri
 	return out, nil
 }
 
-type blockStats struct {
-	Count            int   `json:"count"`
-	Min, Max, Common int64 `json:"-"`
-}
-
 func (c *blobClient) blockList(ctx context.Context, cont, name string) (count int, min, max int64, err error) {
 	var bl struct {
 		Sizes []int64 `xml:"CommittedBlocks>Block>Size"`
@@ -565,11 +560,6 @@ func (c *blobClient) accessControl(ctx context.Context, cont, path string) (http
 }
 
 // ---------- changes ----------
-
-func (c *blobClient) deleteBlob(ctx context.Context, cont, name string) error {
-	_, _, err := c.deleteBlobID(ctx, cont, name, "")
-	return err
-}
 
 // deleteBlobID deletes a blob with its snapshots; with ifMatch, only while its
 // ETag is that. gone says it was there to delete; deletionID is what a Data Lake

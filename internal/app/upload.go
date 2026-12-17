@@ -132,7 +132,7 @@ func (a *app) apiUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	replace := q.Get("replace") == "1"
-	n, etag, sum, err := uploadStreamTag(r.Context(), conn.client, cont, name, r.Body, r.ContentLength, tier, replace)
+	n, etag, sum, err := uploadStream(r.Context(), conn.client, cont, name, r.Body, r.ContentLength, tier, replace)
 	if err == nil {
 		a.uploadAction(conn, q.Get("batch"), cont).record(change{Cont: cont, Name: name, Size: n, ETag: etag, MD5: sum, Replaced: replace, To: tier})
 	}
@@ -214,15 +214,10 @@ func (a *app) uploadAction(conn *connection, batch, cont string) *actionRec {
 	return rec
 }
 
-func uploadStream(ctx context.Context, c *blobClient, cont, name string, r io.Reader, size int64, tier string, replace bool) (int64, error) {
-	n, _, _, err := uploadStreamTag(ctx, c, cont, name, r, size, tier, replace)
-	return n, err
-}
-
-// uploadStreamTag writes r to a block blob and returns its size, ETag and
+// uploadStream writes r to a block blob and returns its size, ETag and
 // Content-MD5. Small bodies go in one Put Blob; bigger ones as blocks, committed
 // with Put Block List.
-func uploadStreamTag(ctx context.Context, c *blobClient, cont, name string, r io.Reader, size int64, tier string, replace bool) (int64, string, string, error) {
+func uploadStream(ctx context.Context, c *blobClient, cont, name string, r io.Reader, size int64, tier string, replace bool) (int64, string, string, error) {
 	hdr := map[string]string{"x-ms-blob-content-type": uploadContentType(name)}
 	if tier != "" {
 		hdr["x-ms-access-tier"] = tier
