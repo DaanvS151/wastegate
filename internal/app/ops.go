@@ -159,29 +159,33 @@ func (m *jobManager) startWith(kind, title string, total, totalBytes int64, act 
 		}
 		logErr := j.act.logError()
 		j.mu.Lock()
-		j.Ended = time.Now()
+		e := jobEnd{at: time.Now(), message: j.Message}
 		switch {
 		case logErr != "" && j.Done+j.Failed > 0:
-			j.Status = "failed"
-			j.Message = "Stopped: the action log couldn't be written (" + logErr + "). What was changed before that is recorded."
+			e.status = "failed"
+			e.message = "Stopped: the action log couldn't be written (" + logErr + "). What was changed before that is recorded."
 		case ctx.Err() != nil:
-			j.Status = "canceled"
+			e.status = "canceled"
 		case err != nil:
-			j.Status = "failed"
-			j.Message = explain(err).Error()
+			e.status = "failed"
+			e.message = explain(err).Error()
 		case j.Failed > 0:
-			j.Status = "failed"
-			if j.Message == "" {
-				j.Message = fmt.Sprintf("%d of %d failed", j.Failed, j.Done+j.Failed)
+			e.status = "failed"
+			if e.message == "" {
+				e.message = fmt.Sprintf("%d of %d failed", j.Failed, j.Done+j.Failed)
 			}
 		default:
-			j.Status = "done"
+			e.status = "done"
 		}
-		if logErr != "" && j.Message == "" {
-			j.Message = "Not everything could be written to the action log: " + logErr
+		if logErr != "" && e.message == "" {
+			e.message = "Not everything could be written to the action log: " + logErr
 		}
 		j.mu.Unlock()
-		j.act.finish(j)
+		// The record is complete before the job shows as ended.
+		j.act.finish(j, e)
+		j.mu.Lock()
+		j.Status, j.Message, j.Ended = e.status, e.message, e.at
+		j.mu.Unlock()
 		close(j.ended)
 		j.emit(true)
 		if j.act != nil {

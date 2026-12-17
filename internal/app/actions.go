@@ -183,18 +183,7 @@ func (r *actionRec) ready() error {
 
 // abandon drops a change that never started: its log entry says so.
 func (r *actionRec) abandon(why string) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	r.a.Message = why
-	r.mu.Unlock()
-	r.finish(nil)
-	r.mu.Lock()
-	r.a.Status = "failed"
-	a := r.a
-	r.mu.Unlock()
-	r.log.write(a)
+	r.finish(nil, jobEnd{status: "failed", message: why})
 }
 
 // record writes down one change, as soon as it's made: to the file at once,
@@ -228,10 +217,23 @@ func (r *actionRec) record(ch change) {
 	}
 }
 
-// finish writes the action's outcome, taken from its job.
-func (r *actionRec) finish(j *job) {
+// jobEnd is how a change ended, as its record keeps it. The zero value is a
+// change done now.
+type jobEnd struct {
+	status, message string
+	at              time.Time
+}
+
+// finish closes the record with how the change ended, and the job's counts.
+func (r *actionRec) finish(j *job, e jobEnd) {
 	if r == nil {
 		return
+	}
+	if e.status == "" {
+		e.status = "done"
+	}
+	if e.at.IsZero() {
+		e.at = time.Now()
 	}
 	r.mu.Lock()
 	if r.w != nil {
@@ -247,12 +249,14 @@ func (r *actionRec) finish(j *job) {
 	}
 	if j != nil {
 		j.mu.Lock()
-		r.a.Status, r.a.Done, r.a.Failed, r.a.Skipped, r.a.Bytes = j.Status, j.Done, j.Failed, j.Skipped, j.Bytes
-		r.a.Message, r.a.Errors, r.a.Ended = j.Message, slices.Clone(j.Errors), j.Ended
+		r.a.Done, r.a.Failed, r.a.Skipped, r.a.Bytes = j.Done, j.Failed, j.Skipped, j.Bytes
+		r.a.Errors = slices.Clone(j.Errors)
 		j.mu.Unlock()
-	} else {
-		r.a.Status, r.a.Ended = "done", time.Now()
+		r.a.Message = e.message
+	} else if e.message != "" {
+		r.a.Message = e.message
 	}
+	r.a.Status, r.a.Ended = e.status, e.at
 	a := r.a
 	r.mu.Unlock()
 	r.log.mu.Lock()

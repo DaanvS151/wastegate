@@ -199,7 +199,7 @@ func TestActionResult(t *testing.T) {
 	}
 	rec := a.actions.begin(action{Kind: "lifecycle", Title: "rule", Account: "big", AccountID: accts[0].ID, Baseline: b})
 	rec.record(change{Cont: "big", Kind: "policy"})
-	rec.finish(nil)
+	rec.finish(nil, jobEnd{})
 	id := rec.id()
 	result := func() map[string]any {
 		w := httptest.NewRecorder()

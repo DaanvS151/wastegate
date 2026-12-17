@@ -207,14 +207,21 @@ func (u *ui) eval(js string) any {
 	return v
 }
 
+// text waits for an element and reads its text, finding it at the moment of
+// reading: a node the page has just redrawn would read as empty.
 func (u *ui) text(sel string) string {
 	u.t.Helper()
 	u.do(chromedp.WaitVisible(chromedp.CSS(sel)))
-	s, err := chromedp.Run(u.ctx, chromedp.Text(chromedp.CSS(sel)))
-	if err != nil {
-		u.t.Fatal(err)
+	js := fmt.Sprintf(`(() => { const e = document.querySelector(%q); return e && e.getClientRects().length ? e.innerText : null })()`, sel)
+	for i := 0; ; i++ {
+		if s, ok := u.eval(js).(string); ok {
+			return s
+		}
+		if i == 400 {
+			u.t.Fatalf("%s isn't shown", sel)
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
-	return s
 }
 
 // lastJob waits for the newest job to finish and returns it.

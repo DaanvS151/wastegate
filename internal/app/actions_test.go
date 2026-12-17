@@ -487,7 +487,7 @@ func TestActionIDsUnique(t *testing.T) {
 				t.Fatalf("duplicate ID %s", r.id())
 			}
 			seen[r.id()] = true
-			r.finish(nil)
+			r.finish(nil, jobEnd{})
 		}
 	}
 }
