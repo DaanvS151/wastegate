@@ -1,4 +1,4 @@
-package app
+package listing
 
 import (
 	"bufio"
@@ -27,29 +27,29 @@ func TestParseBlobPage(t *testing.T) {
 		`<Blob><Name Encoded="true">bad%EF%BF%BFname</Name><Snapshot>2025-01-01T00:00:00.0000000Z</Snapshot><VersionId>2025-01-02T00:00:00.0000000Z</VersionId><IsCurrentVersion>true</IsCurrentVersion><Deleted>true</Deleted><Properties><Content-Length>0</Content-Length><Content-MD5 /><BlobType>PageBlob</BlobType><ResourceType>directory</ResourceType></Properties></Blob>` +
 		`<BlobPrefix><Name>dir/</Name></BlobPrefix><BlobPrefix><Name>x &amp; y/</Name></BlobPrefix>` +
 		`</Blobs><NextMarker>m&amp;1</NextMarker></EnumerationResults>`
-	var p blobPage
-	if err := parseBlobPage(bufio.NewReader(strings.NewReader(doc)), &p); err != nil {
+	var p Page
+	if err := Parse(bufio.NewReader(strings.NewReader(doc)), &p); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Blobs) != 2 || len(p.Prefixes) != 2 || p.NextMarker != "m&1" {
 		t.Fatalf("got %d blobs, prefixes %q, marker %q", len(p.Blobs), p.Prefixes, p.NextMarker)
 	}
 	a, b := p.Blobs[0], p.Blobs[1]
-	if a.Name != "a b & c <d> é中.txt" || a.Size != 42 || a.Tier != 4 || a.BlobType != appendBlob || !a.HasMD5 || a.MD5[0] != 0xd4 {
+	if a.Name != "a b & c <d> é中.txt" || a.Size != 42 || a.Tier != 4 || a.BlobType != AppendBlob || !a.HasMD5 || a.MD5[0] != 0xd4 {
 		t.Errorf("first blob: %+v", a)
 	}
 	if a.Created != 1704067200 || a.Modified != 1764940455 {
 		t.Errorf("dates: %d %d", a.Created, a.Modified)
 	}
-	if b.Name != "bad￿name" || !b.IsCurrent || !b.Deleted || !b.IsDir || b.HasMD5 || b.BlobType != pageBlob || b.Snapshot == "" || b.VersionID == "" {
+	if b.Name != "bad￿name" || !b.IsCurrent || !b.Deleted || !b.IsDir || b.HasMD5 || b.BlobType != PageBlob || b.Snapshot == "" || b.VersionID == "" {
 		t.Errorf("second blob: %+v", b)
 	}
 	if p.Prefixes[1] != "x & y/" {
 		t.Errorf("prefix: %q", p.Prefixes[1])
 	}
 
-	var big blobPage
-	if err := parseBlobPage(bufio.NewReaderSize(bytes.NewReader(azurePage(5000)), 64<<10), &big); err != nil {
+	var big Page
+	if err := Parse(bufio.NewReaderSize(bytes.NewReader(azurePage(5000)), 64<<10), &big); err != nil {
 		t.Fatal(err)
 	}
 	if len(big.Blobs) != 5000 || big.Blobs[4999].Size != 5999 || big.Blobs[0].Tier != 2 || big.NextMarker == "" {
@@ -76,8 +76,8 @@ func BenchmarkParseFast(b *testing.B) {
 	doc := azurePage(5000)
 	b.SetBytes(int64(len(doc)))
 	for i := 0; i < b.N; i++ {
-		var p blobPage
-		if err := parseBlobPage(bufio.NewReaderSize(bytes.NewReader(doc), 64<<10), &p); err != nil {
+		var p Page
+		if err := Parse(bufio.NewReaderSize(bytes.NewReader(doc), 64<<10), &p); err != nil {
 			b.Fatal(err)
 		}
 	}

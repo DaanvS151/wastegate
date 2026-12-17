@@ -1,4 +1,4 @@
-package app
+package parquet
 
 import (
 	"bytes"
@@ -12,56 +12,61 @@ import (
 	"strings"
 )
 
-// A minimal Parquet column reader: enough for Delta checkpoints. It reads the
-// footer, then only the column chunks asked for, and decodes data pages v1 and
-// v2 with PLAIN, dictionary and DELTA encodings, compressed with Snappy, gzip
-// or LZ4 (raw), or not at all. Nested lists and maps decode by their
+// The column reader: ParseFile reads the footer's layout, then Decode decodes
+// only the column chunks asked for. Nested lists and maps decode by their
 // repetition and definition levels.
 
-type pqLeaf struct {
-	path           string // dotted, as written: "add.path", "metaData.configuration.key_value.key"
+// Leaf is a column of values: a leaf of the schema.
+type Leaf struct {
+	Path           string // dotted, as written: "add.path", "metaData.configuration.key_value.key"
 	ptype          int64  // physical type
 	typeLen        int64  // FIXED_LEN_BYTE_ARRAY width
 	maxDef, maxRep int
 }
 
-type pqChunk struct {
+// Chunk is where one column's values for one row group are, and how they're stored.
+type Chunk struct {
 	codec                    int64
-	start, size, numValues   int64
+	Start, Size, numValues   int64
 	dataOffset, dictOffset   int64
 	compressed, uncompressed int64
 }
 
-type pqFile struct {
-	leaves    []pqLeaf
-	rowGroups []pqRowGroup
+// File is a Parquet file's layout: its leaf columns and row groups.
+type File struct {
+	Leaves    []Leaf
+	RowGroups []RowGroup
 	byPath    map[string]int
 }
 
-type pqRowGroup struct {
-	rows   int64
-	chunks []pqChunk
+// RowGroup is a horizontal slice of the file: its row count and a chunk per leaf.
+type RowGroup struct {
+	Rows   int64
+	Chunks []Chunk
 }
 
-// pqColumn is one column chunk, decoded: an entry per level (one per row for a
+// Column is one column chunk, decoded: an entry per level (one per row for a
 // flat column; one per element for a list or map), each with its row, its
 // definition level, and its value when defined to the full depth.
-type pqColumn struct {
-	rows []int32
-	defs []uint8
-	vals []any // nil below maxDef; int64, float64, bool, string, []byte
-	leaf pqLeaf
+type Column struct {
+	Rows []int32
+	Defs []uint8
+	Vals []any // nil below maxDef; int64, float64, bool, string, []byte
+	Leaf Leaf
 }
 
-var errPqUnsupported = errors.New("unsupported Parquet encoding")
+// ErrUnsupported means a page uses an encoding or codec this reader doesn't.
+var ErrUnsupported = errors.New("unsupported Parquet encoding")
 
-func parsePqFooter(b []byte) (*pqFile, error) {
+// ParseFile reads a file's layout from its footer: the metadata bytes, without
+// the trailing length and "PAR1".
+func ParseFile(b []byte) (*File, error) {
 	r := &treader{b: b}
 	fm := r.structure(0)
 	if r.err != nil {
 		return nil, r.err
 	}
-	f := &pqFile{byPath: map[string]int{}}
+	f := &File{byPath: map[string]int{}}
 	schema := fm.list(2)
 	var walk func(i int, prefix string, def, rep int) int
 	walk = func(i int, prefix string, def, rep int) int {
@@ -82,8 +87,8 @@ func parsePqFooter(b []byte) (*pqFile, error) {
 		}
 		kids := int(se.int(5))
 		if kids == 0 && se.has(1) {
-			f.byPath[full] = len(f.leaves)
-			f.leaves = append(f.leaves, pqLeaf{full, se.int(1), se.int(2), def, rep})
+			f.byPath[full] = len(f.Leaves)
+			f.Leaves = append(f.Leaves, Leaf{full, se.int(1), se.int(2), def, rep})
 			return i + 1
 		}
 		j := i + 1
@@ -101,36 +106,43 @@ func parsePqFooter(b []byte) (*pqFile, error) {
 	}
 	for _, rgv := range fm.list(4) {
 		rg, _ := rgv.(tstruct)
-		g := pqRowGroup{rows: rg.int(3)}
+		g := RowGroup{Rows: rg.int(3)}
 		for _, ccv := range rg.list(1) {
 			cc, _ := ccv.(tstruct)
 			md := cc.sub(3)
 			if md == nil {
 				return nil, errors.New("column metadata kept outside the footer: not supported")
 			}
-			ch := pqChunk{codec: md.int(4), numValues: md.int(5), uncompressed: md.int(6), compressed: md.int(7), dataOffset: md.int(9), dictOffset: md.int(11)}
-			ch.start = ch.dataOffset
-			if md.has(11) && ch.dictOffset > 0 && ch.dictOffset < ch.start {
-				ch.start = ch.dictOffset
+			ch := Chunk{codec: md.int(4), numValues: md.int(5), uncompressed: md.int(6), compressed: md.int(7), dataOffset: md.int(9), dictOffset: md.int(11)}
+			ch.Start = ch.dataOffset
+			if md.has(11) && ch.dictOffset > 0 && ch.dictOffset < ch.Start {
+				ch.Start = ch.dictOffset
 			}
-			ch.size = ch.compressed
-			g.chunks = append(g.chunks, ch)
+			ch.Size = ch.compressed
+			g.Chunks = append(g.Chunks, ch)
 		}
-		f.rowGroups = append(f.rowGroups, g)
+		f.RowGroups = append(f.RowGroups, g)
 	}
 	return f, nil
 }
 
-// leaf finds a column by its dotted path, or by a prefix and last name, which
-// matches lists and maps however the writer named their inner groups.
-func (f *pqFile) leaf(path string) int {
+// Lookup finds a leaf by its exact dotted path.
+func (f *File) Lookup(path string) (int, bool) {
+	i, ok := f.byPath[path]
+	return i, ok
+}
+
+// Find finds a leaf by its dotted path, or by a prefix and last name, which
+// matches lists and maps however the writer named their inner groups; -1 if
+// there's none.
+func (f *File) Find(path string) int {
 	if i, ok := f.byPath[path]; ok {
 		return i
 	}
 	if i := strings.LastIndexByte(path, '.'); i >= 0 {
 		pre, last := path[:i+1], path[i:]
-		for j, l := range f.leaves {
-			if strings.HasPrefix(l.path, pre) && strings.HasSuffix(l.path, last) {
+		for j, l := range f.Leaves {
+			if strings.HasPrefix(l.Path, pre) && strings.HasSuffix(l.Path, last) {
 				return j
 			}
 		}
@@ -138,9 +150,9 @@ func (f *pqFile) leaf(path string) int {
 	return -1
 }
 
-// decodeColumn decodes one column chunk's bytes (from the chunk's start).
-func decodeColumn(b []byte, ch pqChunk, leaf pqLeaf) (*pqColumn, error) {
-	col := &pqColumn{leaf: leaf}
+// Decode decodes one column chunk's bytes (from the chunk's start).
+func Decode(b []byte, ch Chunk, leaf Leaf) (*Column, error) {
+	col := &Column{Leaf: leaf}
 	var dict []any
 	row := int32(-1)
 	read := int64(0)
@@ -228,12 +240,12 @@ func decodeColumn(b []byte, ch pqChunk, leaf pqLeaf) (*pqColumn, error) {
 }
 
 // add decodes one data page's values and records its level entries.
-func (c *pqColumn) add(data []byte, enc int, dict []any, reps, defs []int32, n int, row *int32) error {
+func (c *Column) add(data []byte, enc int, dict []any, reps, defs []int32, n int, row *int32) error {
 	present := n
 	if defs != nil {
 		present = 0
 		for _, d := range defs {
-			if int(d) == c.leaf.maxDef {
+			if int(d) == c.Leaf.maxDef {
 				present++
 			}
 		}
@@ -242,7 +254,7 @@ func (c *pqColumn) add(data []byte, enc int, dict []any, reps, defs []int32, n i
 	var err error
 	switch enc {
 	case 0: // PLAIN
-		vals, _, err = pqPlain(data, c.leaf, present)
+		vals, _, err = pqPlain(data, c.Leaf, present)
 	case 2, 8: // PLAIN_DICTIONARY, RLE_DICTIONARY
 		if len(data) == 0 {
 			if present > 0 {
@@ -281,7 +293,7 @@ func (c *pqColumn) add(data []byte, enc int, dict []any, reps, defs []int32, n i
 	case 7: // DELTA_BYTE_ARRAY
 		vals, err = deltaBytes(data, present)
 	default:
-		return fmt.Errorf("%w (%d)", errPqUnsupported, enc)
+		return fmt.Errorf("%w (%d)", ErrUnsupported, enc)
 	}
 	if err != nil {
 		return err
@@ -294,18 +306,18 @@ func (c *pqColumn) add(data []byte, enc int, dict []any, reps, defs []int32, n i
 		if reps == nil || reps[i] == 0 {
 			*row++
 		}
-		d := uint8(c.leaf.maxDef)
+		d := uint8(c.Leaf.maxDef)
 		if defs != nil {
 			d = uint8(defs[i])
 		}
 		var v any
-		if int(d) == c.leaf.maxDef {
+		if int(d) == c.Leaf.maxDef {
 			v = vals[vi]
 			vi++
 		}
-		c.rows = append(c.rows, *row)
-		c.defs = append(c.defs, d)
-		c.vals = append(c.vals, v)
+		c.Rows = append(c.Rows, *row)
+		c.Defs = append(c.Defs, d)
+		c.Vals = append(c.Vals, v)
 	}
 	return nil
 }
@@ -332,7 +344,7 @@ func rleHybrid(b []byte, width, n int) ([]int32, error) {
 		return make([]int32, n), nil
 	}
 	if width > 32 {
-		return nil, errThrift
+		return nil, ErrMalformed
 	}
 	vb := (width + 7) / 8
 	for len(out) < n {
@@ -398,7 +410,7 @@ func unpackBits(b []byte, width, count int, fn func(uint64)) {
 }
 
 // pqPlain decodes n PLAIN values.
-func pqPlain(b []byte, leaf pqLeaf, n int) ([]any, []byte, error) {
+func pqPlain(b []byte, leaf Leaf, n int) ([]any, []byte, error) {
 	out := make([]any, 0, n)
 	switch leaf.ptype {
 	case 0: // BOOLEAN, bit-packed
@@ -461,7 +473,7 @@ func pqPlain(b []byte, leaf pqLeaf, n int) ([]any, []byte, error) {
 		}
 		return out, b, nil
 	}
-	return nil, nil, errPqUnsupported
+	return nil, nil, ErrUnsupported
 }
 
 // deltaPacked decodes DELTA_BINARY_PACKED integers and returns what follows them.

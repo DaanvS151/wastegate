@@ -20,7 +20,7 @@ type estateAccount struct {
 	ID      string            `json:"id"`
 	Bytes   int64             `json:"bytes"`  // what Azure Monitor bills: hidden data included
 	Blobs   int64             `json:"blobs"`  //
-	Tiers   [nTiers]int64     `json:"tiers"`  // bytes by access tier (tierCode order)
+	Tiers   [nTiers]int64     `json:"tiers"`  // bytes by access tier (listing.TierCode order)
 	At      string            `json:"at"`     // Monitor's latest data point
 	Growth  *estateGrowth     `json:"growth"` // over 30 days, nil when Monitor has no history
 	Svc     *blobServiceInfo  `json:"svc"`

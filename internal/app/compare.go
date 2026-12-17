@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"github.com/DaanvS151/wastegate/internal/listing"
 	"net/http"
 	"net/url"
 	"sort"
@@ -289,8 +290,8 @@ func compareScans(prev, cur *result) *comparison {
 // tierLabel names a tier code for people; a blob without one (page and append
 // blobs) has "no tier".
 func tierLabel(t uint8) string {
-	if int(t) < len(tierNames) && tierNames[t] != "" {
-		return tierNames[t]
+	if int(t) < len(listing.TierNames) && listing.TierNames[t] != "" {
+		return listing.TierNames[t]
 	}
 	return "no tier"
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/DaanvS151/wastegate/internal/parquet"
 	"net/http"
 	"net/url"
 	"sort"
@@ -825,21 +826,21 @@ func (r *deltaReader) checkpoint(name string, size int64) ([]*deltaAction, error
 	}
 	fl := int64(binary.LittleEndian.Uint32(b[len(b)-8:]))
 	if fl+8 > size {
-		return nil, errThrift
+		return nil, parquet.ErrMalformed
 	}
 	if fl+8 > int64(len(b)) {
 		if b, _, err = r.get(name, size-8-fl, fl+8); err != nil {
 			return nil, err
 		}
 	}
-	f, err := parsePqFooter(b[len(b)-8-int(fl) : len(b)-8])
+	f, err := parquet.ParseFile(b[len(b)-8-int(fl) : len(b)-8])
 	if err != nil {
 		return nil, err
 	}
 	want := map[string]int{}
 	look := func(path string, alts ...string) {
 		for _, p := range append([]string{path}, alts...) {
-			if i := f.leaf(p); i >= 0 {
+			if i := f.Find(p); i >= 0 {
 				want[path] = i
 				return
 			}
@@ -855,13 +856,13 @@ func (r *deltaReader) checkpoint(name string, size int64) ([]*deltaAction, error
 	look("metaData.partitionColumns.element", "metaData.partitionColumns.array", "metaData.partitionColumns.item")
 	look("protocol.readerFeatures.element", "protocol.readerFeatures.array", "protocol.readerFeatures.item")
 	look("protocol.writerFeatures.element", "protocol.writerFeatures.array", "protocol.writerFeatures.item")
-	if i := f.leaf("add.stats_parsed.numRecords"); i >= 0 && f.leaves[i].path == "add.stats_parsed.numRecords" {
+	if i := f.Find("add.stats_parsed.numRecords"); i >= 0 && f.Leaves[i].Path == "add.stats_parsed.numRecords" {
 		want["rows"] = i
-	} else if i, ok := f.byPath["add.stats"]; ok {
+	} else if i, ok := f.Lookup("add.stats"); ok {
 		var sz int64
-		for _, g := range f.rowGroups {
-			if i < len(g.chunks) {
-				sz += g.chunks[i].size
+		for _, g := range f.RowGroups {
+			if i < len(g.Chunks) {
+				sz += g.Chunks[i].Size
 			}
 		}
 		if sz <= 256<<20 {
@@ -872,41 +873,41 @@ func (r *deltaReader) checkpoint(name string, size int64) ([]*deltaAction, error
 		return nil, errors.New("no add.path column: not a Delta checkpoint")
 	}
 	var out []*deltaAction
-	for _, g := range f.rowGroups {
+	for _, g := range f.RowGroups {
 		cols, err := r.rowGroup(name, f, g, want)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, checkpointActions(cols, int(g.rows))...)
+		out = append(out, checkpointActions(cols, int(g.Rows))...)
 	}
 	return out, nil
 }
 
 // rowGroup reads and decodes the wanted columns of one row group, fetching
 // nearby chunks together.
-func (r *deltaReader) rowGroup(name string, f *pqFile, g pqRowGroup, want map[string]int) (map[string]*pqColumn, error) {
+func (r *deltaReader) rowGroup(name string, f *parquet.File, g parquet.RowGroup, want map[string]int) (map[string]*parquet.Column, error) {
 	type span struct {
 		off, end int64
 		keys     []string
 	}
 	keys := make([]string, 0, len(want))
 	for k, i := range want {
-		if i < len(g.chunks) {
+		if i < len(g.Chunks) {
 			keys = append(keys, k)
 		}
 	}
-	sort.Slice(keys, func(a, b int) bool { return g.chunks[want[keys[a]]].start < g.chunks[want[keys[b]]].start })
+	sort.Slice(keys, func(a, b int) bool { return g.Chunks[want[keys[a]]].Start < g.Chunks[want[keys[b]]].Start })
 	var spans []span
 	for _, k := range keys {
-		ch := g.chunks[want[k]]
-		if l := len(spans); l > 0 && ch.start <= spans[l-1].end+(512<<10) {
-			spans[l-1].end = max(spans[l-1].end, ch.start+ch.size)
+		ch := g.Chunks[want[k]]
+		if l := len(spans); l > 0 && ch.Start <= spans[l-1].end+(512<<10) {
+			spans[l-1].end = max(spans[l-1].end, ch.Start+ch.Size)
 			spans[l-1].keys = append(spans[l-1].keys, k)
 			continue
 		}
-		spans = append(spans, span{ch.start, ch.start + ch.size, []string{k}})
+		spans = append(spans, span{ch.Start, ch.Start + ch.Size, []string{k}})
 	}
-	cols := map[string]*pqColumn{}
+	cols := map[string]*parquet.Column{}
 	for _, s := range spans {
 		b, _, err := r.get(name, s.off, s.end-s.off)
 		if err != nil {
@@ -914,14 +915,14 @@ func (r *deltaReader) rowGroup(name string, f *pqFile, g pqRowGroup, want map[st
 		}
 		for _, k := range s.keys {
 			i := want[k]
-			ch := g.chunks[i]
-			lo := ch.start - s.off
-			if lo < 0 || lo+ch.size > int64(len(b)) {
-				return nil, errThrift
+			ch := g.Chunks[i]
+			lo := ch.Start - s.off
+			if lo < 0 || lo+ch.Size > int64(len(b)) {
+				return nil, parquet.ErrMalformed
 			}
-			col, err := decodeColumn(b[lo:lo+ch.size], ch, f.leaves[i])
+			col, err := parquet.Decode(b[lo:lo+ch.Size], ch, f.Leaves[i])
 			if err != nil {
-				return nil, fmt.Errorf("column %s: %w", f.leaves[i].path, err)
+				return nil, fmt.Errorf("column %s: %w", f.Leaves[i].Path, err)
 			}
 			cols[k] = col
 		}
@@ -930,16 +931,16 @@ func (r *deltaReader) rowGroup(name string, f *pqFile, g pqRowGroup, want map[st
 }
 
 // checkpointActions turns decoded checkpoint columns into actions, row by row.
-func checkpointActions(cols map[string]*pqColumn, rows int) []*deltaAction {
+func checkpointActions(cols map[string]*parquet.Column, rows int) []*deltaAction {
 	flat := func(k string) []any {
 		c := cols[k]
 		out := make([]any, rows)
 		if c == nil {
 			return out
 		}
-		for i, row := range c.rows {
+		for i, row := range c.Rows {
 			if int(row) < rows && row >= 0 {
-				out[row] = c.vals[i]
+				out[row] = c.Vals[i]
 			}
 		}
 		return out
@@ -950,9 +951,9 @@ func checkpointActions(cols map[string]*pqColumn, rows int) []*deltaAction {
 		if c == nil {
 			return out
 		}
-		for i, row := range c.rows {
-			if c.vals[i] != nil && int(row) < rows && row >= 0 {
-				out[row] = append(out[row], c.vals[i])
+		for i, row := range c.Rows {
+			if c.Vals[i] != nil && int(row) < rows && row >= 0 {
+				out[row] = append(out[row], c.Vals[i])
 			}
 		}
 		return out
@@ -971,18 +972,18 @@ func checkpointActions(cols map[string]*pqColumn, rows int) []*deltaAction {
 	// The configuration map: keys and values pair up by entry.
 	conf := make([]map[string]string, rows)
 	if kc, vc := cols["metaData.configuration.key"], cols["metaData.configuration.value"]; kc != nil {
-		for i, row := range kc.rows {
-			if kc.vals[i] == nil || int(row) >= rows || row < 0 {
+		for i, row := range kc.Rows {
+			if kc.Vals[i] == nil || int(row) >= rows || row < 0 {
 				continue
 			}
 			if conf[row] == nil {
 				conf[row] = map[string]string{}
 			}
 			v := ""
-			if vc != nil && i < len(vc.vals) {
-				v = str(vc.vals[i])
+			if vc != nil && i < len(vc.Vals) {
+				v = str(vc.Vals[i])
 			}
-			conf[row][str(kc.vals[i])] = v
+			conf[row][str(kc.Vals[i])] = v
 		}
 	}
 	dv := func(t, p, o, c any) *deltaDV {

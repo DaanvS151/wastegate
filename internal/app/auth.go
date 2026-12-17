@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/DaanvS151/wastegate/internal/listing"
 	"io"
 	"net/http"
 	"net/url"
@@ -533,7 +534,7 @@ type monitorCapacity struct {
 	At         string           `json:"at,omitempty"`      // time of the latest data point (UTC)
 	Changed    string           `json:"changed,omitempty"` // when the capacity last changed: Monitor measures about daily
 	Steady     bool             `json:"steady,omitempty"`  // unchanged over the whole window (3 days)
-	Tiers      [nTiers]int64    `json:"tiers"`             // bytes by access tier (tierCode order)
+	Tiers      [nTiers]int64    `json:"tiers"`             // bytes by access tier (listing.TierCode order)
 	TierBlobs  [nTiers]int64    `json:"tierBlobs"`         // blob count by tier
 	Types      map[string]int64 `json:"types,omitempty"`   // bytes by blob type
 }
@@ -807,14 +808,14 @@ func fetchPrices(ctx context.Context, region, kind, sku string, hns bool, curren
 			switch {
 			case prod == "OneLake":
 				if strings.HasPrefix(name, "OneLake Storage ") && !ops { // OneLake Storage Hot / Cool / Cold
-					tier = tierCode(strings.TrimPrefix(name, "OneLake Storage "))
+					tier = listing.TierCode(strings.TrimPrefix(name, "OneLake Storage "))
 				}
 			case strings.HasPrefix(name, "Premium"):
 				if name == red {
 					tier = 0
 				}
 			case strings.HasSuffix(name, " "+red):
-				tier = tierCode(strings.TrimSuffix(name, " "+red))
+				tier = listing.TierCode(strings.TrimSuffix(name, " "+red))
 			case name == "Standard "+red: // older accounts have one price for all data
 				tier = 0
 			}

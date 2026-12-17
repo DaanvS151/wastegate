@@ -1,7 +1,15 @@
-package app
+// Package parquet reads Apache Parquet files' metadata and columns, with no
+// dependencies beyond the standard library.
+//
+// ParseInfo summarises a file from its footer alone (schema, row groups,
+// column statistics): two ranged reads get it, however big the file.
+// ParseFile and Decode go further and decode chosen column chunks, enough for
+// Delta Lake checkpoints: data pages v1 and v2 with PLAIN, dictionary and DELTA
+// encodings, compressed with Snappy, gzip or LZ4 (raw), or not at all, nested
+// lists and maps included.
+package parquet
 
 import (
-	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -11,14 +19,15 @@ import (
 	"unicode/utf8"
 )
 
-// Parquet preview: the footer only. A Parquet file ends with its metadata
-// (schema, row groups, column statistics) and the magic "PAR1"; two ranged
-// reads get it, however big the file. The metadata is Thrift compact
-// protocol, decoded here into a generic tree.
+// A Parquet file ends with its metadata (schema, row groups, column
+// statistics) and the magic "PAR1". The metadata is Thrift compact protocol,
+// decoded here into a generic tree.
 
-const parquetMaxFooter = 64 << 20
+// MaxFooter is the largest footer read: anything bigger is taken as damage.
+const MaxFooter = 64 << 20
 
-type parquetColumn struct {
+// ColumnInfo summarises a column over the whole file.
+type ColumnInfo struct {
 	Name     string `json:"name"`
 	Type     string `json:"type"`     // physical type
 	Logical  string `json:"logical"`  // logical or converted type, if any
@@ -32,49 +41,16 @@ type parquetColumn struct {
 	Codec    string `json:"codec,omitempty"`
 }
 
-type parquetInfo struct {
+// Info summarises a file from its footer.
+type Info struct {
 	Rows      int64             `json:"rows"`
 	RowGroups int               `json:"rowGroups"`
-	Columns   []parquetColumn   `json:"columns"`
+	Columns   []ColumnInfo      `json:"columns"`
 	CreatedBy string            `json:"createdBy,omitempty"`
 	Version   int64             `json:"version"`
 	Footer    int64             `json:"footerBytes"`
 	Meta      map[string]string `json:"meta,omitempty"` // key-value metadata (long values cut)
 	Nested    bool              `json:"nested,omitempty"`
-}
-
-func previewParquet(ctx context.Context, c *blobClient, cont, name string, p *preview) error {
-	if p.Size < 12 {
-		p.Kind, p.Note = "none", "Too small to be a Parquet file."
-		return nil
-	}
-	tail, _, _, err := c.rangeRead(ctx, cont, name, p.Size-8, 8)
-	if err != nil {
-		return err
-	}
-	p.ReadBytes += 8
-	if string(tail[4:]) != "PAR1" {
-		p.Kind, p.Note = "none", "This doesn't end like a Parquet file (no PAR1 marker)."
-		return nil
-	}
-	flen := int64(binary.LittleEndian.Uint32(tail[:4]))
-	if flen <= 0 || flen > parquetMaxFooter || flen > p.Size-12 {
-		p.Kind, p.Note = "none", fmt.Sprintf("The Parquet footer says it is %d bytes, which can't be right.", flen)
-		return nil
-	}
-	foot, _, _, err := c.rangeRead(ctx, cont, name, p.Size-8-flen, flen)
-	if err != nil {
-		return err
-	}
-	p.ReadBytes += int64(len(foot))
-	info, err := parseParquetFooter(foot)
-	if err != nil {
-		p.Kind, p.Note = "none", "The Parquet metadata couldn't be read: "+err.Error()
-		return nil
-	}
-	info.Footer = flen
-	p.Kind, p.Parquet = "parquet", info
-	return nil
 }
 
 // ---------- Thrift compact protocol ----------
@@ -86,11 +62,12 @@ type treader struct {
 	err error
 }
 
-var errThrift = errors.New("malformed metadata")
+// ErrMalformed means the metadata can't be decoded.
+var ErrMalformed = errors.New("malformed metadata")
 
 func (r *treader) byte1() byte {
 	if r.err != nil || len(r.b) == 0 {
-		r.err = errThrift
+		r.err = ErrMalformed
 		return 0
 	}
 	c := r.b[0]
@@ -101,7 +78,7 @@ func (r *treader) byte1() byte {
 func (r *treader) uvarint() uint64 {
 	v, n := binary.Uvarint(r.b)
 	if n <= 0 {
-		r.err = errThrift
+		r.err = ErrMalformed
 		return 0
 	}
 	r.b = r.b[n:]
@@ -112,7 +89,7 @@ func (r *treader) zigzag() int64 { u := r.uvarint(); return int64(u>>1) ^ -int64
 
 func (r *treader) value(t byte, depth int) any {
 	if depth > 64 {
-		r.err = errThrift
+		r.err = ErrMalformed
 	}
 	if r.err != nil {
 		return nil
@@ -128,7 +105,7 @@ func (r *treader) value(t byte, depth int) any {
 		return r.zigzag()
 	case 7:
 		if len(r.b) < 8 {
-			r.err = errThrift
+			r.err = ErrMalformed
 			return nil
 		}
 		v := math.Float64frombits(binary.LittleEndian.Uint64(r.b))
@@ -137,7 +114,7 @@ func (r *treader) value(t byte, depth int) any {
 	case 8:
 		n := r.uvarint()
 		if r.err != nil || n > uint64(len(r.b)) {
-			r.err = errThrift
+			r.err = ErrMalformed
 			return nil
 		}
 		v := r.b[:n]
@@ -150,7 +127,7 @@ func (r *treader) value(t byte, depth int) any {
 			size = int(r.uvarint())
 		}
 		if size > len(r.b)+1 && et != 1 && et != 2 { // every element takes a byte at least
-			r.err = errThrift
+			r.err = ErrMalformed
 			return nil
 		}
 		out := make([]any, 0, size)
@@ -347,13 +324,15 @@ func statValue(b []byte, ptype int64, logical string) string {
 	return ""
 }
 
-func parseParquetFooter(b []byte) (*parquetInfo, error) {
+// ParseInfo summarises a file from its footer: the metadata bytes, without the
+// trailing length and "PAR1".
+func ParseInfo(b []byte) (*Info, error) {
 	r := &treader{b: b}
 	fm := r.structure(0)
 	if r.err != nil {
 		return nil, r.err
 	}
-	info := &parquetInfo{Version: fm.int(1), Rows: fm.int(3), CreatedBy: fm.str(6), Meta: map[string]string{}}
+	info := &Info{Version: fm.int(1), Rows: fm.int(3), CreatedBy: fm.str(6), Meta: map[string]string{}}
 	// The schema is a flattened tree: the root, then each element with its
 	// number of children. Leaves are the columns, in the order column chunks use.
 	schema := fm.list(2)
@@ -395,10 +374,10 @@ func parseParquetFooter(b []byte) (*parquetInfo, error) {
 			j = walk(j, "", false)
 		}
 	}
-	cols := make([]parquetColumn, len(leaves))
+	cols := make([]ColumnInfo, len(leaves))
 	minB, maxB := make([][]byte, len(leaves)), make([][]byte, len(leaves))
 	for i, l := range leaves {
-		cols[i] = parquetColumn{Name: l.path, Type: nameOf(parquetTypes, l.ptype), Logical: l.logical, Optional: l.optional, Repeated: l.repeats}
+		cols[i] = ColumnInfo{Name: l.path, Type: nameOf(parquetTypes, l.ptype), Logical: l.logical, Optional: l.optional, Repeated: l.repeats}
 	}
 	nullsKnown := make([]bool, len(leaves))
 	for i := range nullsKnown {

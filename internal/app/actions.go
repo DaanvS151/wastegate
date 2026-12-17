@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/DaanvS151/wastegate/internal/listing"
 	"net/http"
 	"net/url"
 	"os"
@@ -648,7 +649,7 @@ func (a *app) undoTier(ctx context.Context, j *job, conn *connection, changes []
 			seen[d.Cont+"/"+d.Path] = true
 			ch.shallow = append(ch.shallow, d)
 		}
-		if x.From == "" || tierCode(x.From) == 0 || tierCode(x.From) == 5 {
+		if x.From == "" || listing.TierCode(x.From) == 0 || listing.TierCode(x.From) == 5 {
 			j.skip(x.Size)
 			continue
 		}

@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"github.com/DaanvS151/wastegate/internal/listing"
 	"math"
 	"strings"
 	"testing"
@@ -16,9 +17,9 @@ func TestIndexKeepsAccessTimes(t *testing.T) {
 	}
 	defer ix.close()
 	var buf []byte
-	buf = appendRecord(buf, "read.bin", &blobItem{Size: 5, Modified: 100, Created: 90, Accessed: 2000, Tier: 1, BlobType: blockBlob})
+	buf = appendRecord(buf, "read.bin", &listing.Blob{Size: 5, Modified: 100, Created: 90, Accessed: 2000, Tier: 1, BlobType: listing.BlockBlob})
 	plain := len(buf)
-	buf = appendRecord(buf, "plain.bin", &blobItem{Size: 7, Modified: 100, Created: 90, Tier: 2, BlobType: blockBlob})
+	buf = appendRecord(buf, "plain.bin", &listing.Blob{Size: 7, Modified: 100, Created: 90, Tier: 2, BlobType: listing.BlockBlob})
 	if len(buf)-plain != 1+len("plain.bin")+1+2+2+3 { // name, size, modified, created, tier/type/flags
 
 		t.Errorf("a record without an access time grew: %d bytes", len(buf)-plain)
