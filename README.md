@@ -8,8 +8,8 @@
 **Vent the excess.** Explore, manage and clean up Azure Storage, and look inside Microsoft Fabric OneLake. See every storage account you can reach at a glance, scan one in seconds, and find where the space and the money go. Then fix it in place: re-tier, delete and restore, upload and edit, and set lifecycle rules, with every change recorded and most of them undoable.
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/overview-light.png">
-  <img alt="The Overview: every storage account at a glance, with what it costs, what could be saved, and where to look first" src="docs/images/overview.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/explorer-light.png">
+  <img alt="The explorer: every folder of a storage account by size, its tiers and ages, with a zoomable treemap" src="docs/images/explorer.png">
 </picture>
 
 ## What it does
@@ -24,7 +24,7 @@
 
 <table>
   <tr>
-    <td width="50%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/images/explorer-light.png"><img alt="Explorer: the folder tree and a treemap by file type" src="docs/images/explorer.png"></picture><p align="center"><b>Explorer</b>: every folder by size, with a zoomable treemap</p></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/images/overview-light.png"><img alt="The Overview: every storage account at a glance, with what it costs, what could be saved, and where to look first" src="docs/images/overview.png"></picture><p align="center"><b>Overview</b>: every account at a glance, and where to look first</p></td>
     <td width="50%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/images/insights-light.png"><img alt="Insights: findings ranked by cost, billed cost and what changed" src="docs/images/insights.png"></picture><p align="center"><b>Insights</b>: findings ranked by what they cost</p></td>
   </tr>
   <tr>
@@ -91,6 +91,10 @@ A sign-in without a data role, but with a role that can read the account keys (O
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is laid out, how to build and test it, and how releases are made. Please report security issues privately, as [SECURITY.md](SECURITY.md) describes.
+
+## AI disclosure
+
+Anthropic's Claude models were used in the development of Wastegate: writing and reviewing much of its code, tests and documentation, under the maintainer's direction. Commits made with Claude say so in a `Co-Authored-By` line.
 
 ## Licence
 
