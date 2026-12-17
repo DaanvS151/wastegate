@@ -45,7 +45,13 @@ irm https://raw.githubusercontent.com/DaanvS151/wastegate/main/install.ps1 | iex
 
 It installs `Wastegate.exe` and `wastegate-cli.exe` for the current user (no admin rights), checks both against the release's SHA-256 sums, adds shortcuts, and starts Wastegate. Run it again to update. [Installing and running](docs/install.md) covers uninstalling, scripted installs and portable mode.
 
-**macOS and Linux.** Download `wastegate-macos-arm64`, `wastegate-macos-x64` or `wastegate-linux-x64` from the [latest release](https://github.com/DaanvS151/wastegate/releases/latest), make it executable, and run it. It opens in your browser.
+**macOS and Linux.** Paste this into a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/DaanvS151/wastegate/main/install.sh | sh
+```
+
+It installs the build for your machine (Apple silicon, Intel or Linux x64) as `~/.local/bin/wastegate`, checked the same way. Run `wastegate`: it opens in an Edge or Chrome app window, or your default browser.
 
 **With Go:**
 

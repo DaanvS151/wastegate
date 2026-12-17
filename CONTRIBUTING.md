@@ -27,7 +27,8 @@ Wastegate is one Go module with no build step for its interface. The app has two
 | `web/` | the interface: `index.html`, `app.css` and `app.js`, embedded into the binary |
 | `docs/` | user documentation and screenshots |
 | `winres/`, `rsrc_windows_amd64.syso` | the Windows icon, version info and manifest |
-| `build.ps1`, `install.ps1` | the release build and the one-line installer |
+| `build.ps1` | the release build: every platform, and `SHA256SUMS` |
+| `install.ps1`, `install.sh` | the one-line installers: Windows; macOS and Linux |
 
 Inside `internal/app`:
 

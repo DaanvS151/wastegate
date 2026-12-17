@@ -4,7 +4,7 @@ Wastegate signs in to Azure, holds credentials in memory, and can change and del
 
 ## Supported versions
 
-Security fixes go into the latest release. The installer always takes the latest one: run it again to update.
+Security fixes go into the latest release. The installers always take the latest one: run them again to update.
 
 ## Reporting a vulnerability
 
@@ -18,6 +18,6 @@ You'll get a reply as soon as possible. Once the issue is confirmed, a fix is re
 - **Credentials.** Keys, SAS tokens, connection strings, client secrets and Entra ID tokens must stay in memory and never reach disk, logs, saved scans, reports or the action log.
 - **Changes to Azure.** Anything that changes or deletes data without the confirmation the interface shows, or acts beyond what it listed.
 - **Downloads and reports.** Writing outside the chosen folder, whatever the blob names contain; script injection through blob names, metadata or file contents in the app or an HTML report.
-- **The installer.** `install.ps1` must change nothing unless every download matches the release's `SHA256SUMS`.
+- **The installers.** `install.ps1` and `install.sh` must change nothing unless every download matches the release's `SHA256SUMS`.
 
 Out of scope: what Azure itself allows a signed-in identity to do, and findings that need an attacker already running code as you on your machine.

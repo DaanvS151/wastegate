@@ -1,7 +1,10 @@
-# Publishes a release when a version tag is pushed (git tag v1.2.3; git push origin v1.2.3):
-# checks the version and its notes, runs the tests, builds every platform with
-# build.ps1, and attaches the files and their SHA256SUMS, which install.ps1 checks.
-# The release notes are the version's section of CHANGELOG.md.
+# Publishes a release when a version tag is pushed (git tag v1.2.3; git push origin v1.2.3).
+# Nothing is published unless every step passes:
+#   1. the tag matches main.go's version, and CHANGELOG.md has notes for it;
+#   2. CI: lint, every test on Windows, Linux and macOS, and the release files
+#      built once and run on their own operating systems (ci.yml, package.yml);
+#   3. the release is created with those exact files, their SHA256SUMS (which
+#      install.ps1 checks), and the version's changelog section as its notes.
 name: Release
 
 on:
@@ -9,19 +12,18 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    runs-on: windows-latest
+  notes:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
       - name: Version and notes
+        id: version
         shell: pwsh
         run: |
           $ver = $env:GITHUB_REF_NAME -replace '^v', ''
@@ -31,25 +33,39 @@ jobs:
           $log = Get-Content CHANGELOG.md -Raw
           $m = [regex]::Match($log, "(?ms)^## $([regex]::Escape($ver)) [^\n]*\n(.*?)(?=^## |\z)")
           if (-not $m.Success -or -not $m.Groups[1].Value.Trim()) { throw "CHANGELOG.md has no notes for $ver" }
-          $m.Groups[1].Value.Trim() | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/notes.md"
+          $m.Groups[1].Value.Trim() | Set-Content -Encoding utf8 notes.md
+          "version=$ver" >> $env:GITHUB_OUTPUT
 
-      - name: Test
-        env:
-          WASTEGATE_REQUIRE_BROWSER: "1" # the interface tests must run, not skip, before anything is published
-        run: go test -count=1 ./...
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: notes.md
 
-      - name: Build
-        shell: pwsh
-        run: ./build.ps1 -All -Version ($env:GITHUB_REF_NAME -replace '^v', '')
+  ci:
+    needs: notes
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: ${{ needs.notes.outputs.version }}
+
+  publish:
+    needs: [notes, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
 
       - name: Publish
-        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.notes.outputs.version }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
-          $ver = $tag -replace '^v', ''
-          gh release create $tag --title "Wastegate $ver" --notes-file "$env:RUNNER_TEMP/notes.md" `
-            dist/Wastegate.exe dist/wastegate-cli.exe dist/SHA256SUMS `
-            dist/wastegate-macos-arm64 dist/wastegate-macos-x64 dist/wastegate-linux-x64 `
-            "dist/Wastegate-$ver-windows-x64.zip"
+          cd artifacts/dist
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Wastegate $VERSION" \
+            --notes-file ../notes/notes.md \
+            Wastegate.exe wastegate-cli.exe SHA256SUMS \
+            wastegate-macos-arm64 wastegate-macos-x64 wastegate-linux-x64 \
+            "Wastegate-$VERSION-windows-x64.zip"

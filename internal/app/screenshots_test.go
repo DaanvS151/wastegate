@@ -26,7 +26,7 @@ import (
 //
 //	WASTEGATE_SCREENSHOTS=1 go test -run TestScreenshots ./internal/app
 //
-// Each image is a 1440Ã—900 window at twice the pixel density, in the dark
+// Each image is a 1440×900 window at twice the pixel density, in the dark
 // theme (WASTEGATE_SCREENSHOTS=light for the light one).
 func TestScreenshots(t *testing.T) {
 	mode := os.Getenv("WASTEGATE_SCREENSHOTS")
@@ -102,7 +102,7 @@ func TestScreenshots(t *testing.T) {
 	waitFor(fmt.Sprintf(`document.querySelectorAll(".est-rows tbody tr").length === %d && !document.querySelector(".est-note .spinner")`, len(demo.accounts)))
 	shot("overview.png")
 
-	// Fixâ€¦: the rule, previewed on every blob, with what reads could cost.
+	// Fix…: the rule, previewed on every blob, with what reads could cost.
 	u.press(`.est-rows tr[data-open$="contosoprodlogs"] [data-fix]`)
 	u.do(chromedp.WaitVisible(chromedp.CSS(`#lcSim tr.total`)))
 	shot("lifecycle-rule.png")

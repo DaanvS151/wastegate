@@ -1,0 +1,100 @@
+# Builds the release files once, as they ship, and runs each on its own
+# operating system before anything can publish them: the Linux build on
+# Linux, the Apple silicon build on macOS, the Intel build on macOS through
+# Rosetta, and the Windows build on Windows. Each runs TestShippedBinary:
+# --version and --help, a JSON and an HTML report, and the app with its page
+# in a real browser, against a fake Blob service. On Linux and macOS,
+# install.sh installs it too. Called by ci.yml.
+name: Package
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: the version to build, without the v
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build every platform
+        shell: pwsh
+        run: ./build.ps1 -All -Version "${{ inputs.version }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: |
+            dist/Wastegate.exe
+            dist/wastegate-cli.exe
+            dist/wastegate-macos-arm64
+            dist/wastegate-macos-x64
+            dist/wastegate-linux-x64
+            dist/Wastegate-${{ inputs.version }}-windows-x64.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  run:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x64, runs-on: ubuntu-latest, file: wastegate-linux-x64 }
+          - { name: macOS Apple silicon, runs-on: macos-latest, file: wastegate-macos-arm64 }
+          - { name: macOS Intel, runs-on: macos-latest, file: wastegate-macos-x64, rosetta: true }
+          - { name: Windows x64, runs-on: windows-latest, file: wastegate-cli.exe }
+    name: run on ${{ matrix.name }}
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Check the download against SHA256SUMS
+        shell: bash
+        working-directory: dist
+        run: |
+          grep " \*\?${{ matrix.file }}\$" SHA256SUMS > want
+          test -s want
+          if command -v sha256sum >/dev/null; then sha256sum -c want; else shasum -a 256 -c want; fi
+
+      - name: Rosetta, for the Intel build
+        if: matrix.rosetta
+        run: /usr/bin/pgrep -q oahd || sudo softwareupdate --install-rosetta --agree-to-license
+
+      - name: Run it
+        shell: bash
+        env:
+          WASTEGATE_BINARY: ${{ github.workspace }}/dist/${{ matrix.file }} # absolute: the test runs in internal/app
+          WASTEGATE_BINARY_VERSION: ${{ inputs.version }}
+          WASTEGATE_REQUIRE_BROWSER: "1"
+        run: |
+          chmod +x "dist/${{ matrix.file }}"
+          file "dist/${{ matrix.file }}" || true
+          go test -count=1 -v -run TestShippedBinary ./internal/app
+
+      - name: Install it with install.sh
+        if: runner.os != 'Windows' && !matrix.rosetta
+        shell: bash
+        run: |
+          WASTEGATE_SOURCE="$PWD/dist" WASTEGATE_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
+          test "$("$RUNNER_TEMP/bin/wastegate" --version)" = "Wastegate ${{ inputs.version }}"

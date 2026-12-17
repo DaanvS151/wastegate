@@ -998,7 +998,7 @@ func TestHTMLReport(t *testing.T) {
 	}
 	// A SAS URL names the account: no separate target needed.
 	out2 := filepath.Join(t.TempDir(), "r2.json")
-	if err := run([]string{"report", "--sas", url + "?sv=fake", "-o", out2}); err != nil {
+	if err := run([]string{"report", "--no-open", "--sas", url + "?sv=fake", "-o", out2}); err != nil {
 		t.Fatalf("report from a SAS URL alone: %v", err)
 	}
 	if b, _ := os.ReadFile(out2); !strings.Contains(string(b), `"diag":{`) {

@@ -1,7 +1,8 @@
 # Checks every push to main and every pull request: formatting, vet,
-# staticcheck and known vulnerabilities, then every test on Windows, Linux and
-# macOS, the interface tests in a real browser included. Publishing is
-# release.yml's job, on version tags.
+# staticcheck and known vulnerabilities; every test on Windows, Linux and macOS,
+# the interface tests in a real browser included; and the release files, built
+# once and run on their own operating systems (package.yml). release.yml calls
+# it with the tag's version before it publishes anything.
 name: CI
 
 on:
@@ -9,12 +10,18 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: the version to build, without the v
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -42,6 +49,9 @@ jobs:
       - name: Interface script
         run: node --check web/app.js
 
+      - name: Installer script
+        run: shellcheck -s sh install.sh
+
   test:
     strategy:
       fail-fast: false
@@ -63,3 +73,8 @@ jobs:
       - name: Race detector
         if: runner.os == 'Linux'
         run: go test -count=1 -race ./internal/...
+
+  package:
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ inputs.version || '0.0.0-dev' }}
