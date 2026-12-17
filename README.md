@@ -94,7 +94,7 @@ Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING
 
 ## AI disclosure
 
-Anthropic's Claude models were used in the development of Wastegate: writing and reviewing much of its code, tests and documentation, under the maintainer's direction. Commits made with Claude say so in a `Co-Authored-By` line.
+Anthropic's Claude models were used in the development of Wastegate: writing and reviewing much of its code, tests and documentation, under the maintainer's direction.
 
 ## Licence
 
