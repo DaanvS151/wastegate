@@ -284,6 +284,8 @@ func writeNode(w *bufio.Writer, n *node, threshold int64, prune bool) {
 
 // relist is when a folder was listed again after the scan (after the app's own
 // uploads and edits, say): own is its own blobs, all is everything under it.
+// relist is when a folder was listed again since the scan, on Azure's clock:
+// its own blobs (own) or everything under it (all).
 type relist struct{ own, all time.Time }
 
 // reviewedAsOf returns, for a blob, the time the tree's knowledge of it dates
@@ -296,7 +298,7 @@ func (r *result) reviewedAsOf(c *blobClient) func(cont, name string) time.Time {
 		if start.IsZero() {
 			return time.Time{}
 		}
-		t, dir := start, name
+		t, dir := c.azureTime(start), name
 		for own := true; ; own = false {
 			if i := strings.LastIndexByte(dir, '/'); i >= 0 {
 				dir = dir[:i]
@@ -312,7 +314,7 @@ func (r *result) reviewedAsOf(c *blobClient) func(cont, name string) time.Time {
 				}
 			}
 			if dir == "" {
-				return c.azureTime(t)
+				return t
 			}
 		}
 	}

@@ -462,7 +462,8 @@ func (a *app) rescan(ctx context.Context, cont, p string, shallow bool) error {
 		return nil
 	}
 	fresh := &node{name: n.name, kind: n.kind, cont: n.cont, prefix: n.prefix}
-	sctx, cancel := context.WithCancelCause(ctx)
+	dates := &dateSink{}
+	sctx, cancel := context.WithCancelCause(context.WithValue(ctx, dateSinkKey{}, dates))
 	defer cancel(nil)
 	s := newScanner(conn.client, res.include, res.topFiles, res.started.Unix(), cancel)
 	s.shallow = shallow
@@ -493,6 +494,12 @@ func (a *app) rescan(ctx context.Context, cont, p string, shallow bool) error {
 		}
 		if res.relisted == nil {
 			res.relisted = map[string]relist{}
+		}
+		// When it was listed, on Azure's clock as Azure said it.
+		if at := dates.earliest(); !at.IsZero() {
+			listedAt = at
+		} else {
+			listedAt = conn.client.azureTime(listedAt)
 		}
 		x := res.relisted[cont+"/"+p]
 		x.own = listedAt

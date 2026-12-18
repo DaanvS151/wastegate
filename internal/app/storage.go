@@ -70,6 +70,35 @@ func (c *blobClient) noteClock(date string) {
 	}
 }
 
+// dateSink, carried in a request's context, keeps the earliest Date Azure
+// answered with: when a listing began, on Azure's own clock. Converting this
+// PC's clock instead can be a second off (Date has whole seconds), enough to
+// make a blob written just before the listing look newer than it.
+type dateSink struct {
+	mu    sync.Mutex
+	first time.Time
+}
+
+type dateSinkKey struct{}
+
+func (s *dateSink) note(date string) {
+	t, err := http.ParseTime(date)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	if s.first.IsZero() || t.Before(s.first) {
+		s.first = t
+	}
+	s.mu.Unlock()
+}
+
+func (s *dateSink) earliest() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.first
+}
+
 // azureTime converts a time on this PC's clock to Azure's.
 func (c *blobClient) azureTime(t time.Time) time.Time {
 	if t.IsZero() {
@@ -195,6 +224,9 @@ func (c *blobClient) do(ctx context.Context, method, u string, hdr map[string]st
 		return nil, err
 	}
 	c.noteClock(resp.Header.Get("Date"))
+	if s, _ := ctx.Value(dateSinkKey{}).(*dateSink); s != nil {
+		s.note(resp.Header.Get("Date"))
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		defer resp.Body.Close()
 		return nil, runtime.NewResponseError(resp)
