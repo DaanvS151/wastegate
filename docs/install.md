@@ -39,8 +39,8 @@ The command needs this repository's `install.ps1` and its latest release to be p
 **A fixed version:** to install exactly one release, take the installer from that release's tag and the files from that release:
 
 ```powershell
-$env:WASTEGATE_SOURCE = 'https://github.com/DaanvS151/wastegate/releases/download/v0.6.0'
-irm https://raw.githubusercontent.com/DaanvS151/wastegate/v0.6.0/install.ps1 | iex
+$env:WASTEGATE_SOURCE = 'https://github.com/DaanvS151/wastegate/releases/download/v0.7.0'
+irm https://raw.githubusercontent.com/DaanvS151/wastegate/v0.7.0/install.ps1 | iex
 ```
 
 **Checking a download:** every release lists the SHA-256 of its files in `SHA256SUMS`. Releases after 0.6.0 also carry a signed build provenance, which shows the files were built from this repository by its release workflow:

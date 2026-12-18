@@ -2,7 +2,9 @@
 
 Notable changes to Wastegate, newest first. Versions follow [semantic versioning](https://semver.org); the format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 0.7.0 - 2026-12-18
+
+Safer changes and whole answers: every change is recorded before it's made, deletes keep to what was reviewed, a read-only mode, and a partial answer from Azure is never taken for a whole one.
 
 ### Added
 - **Read-only mode:** `--read-only`, or `WASTEGATE_READ_ONLY=1`, starts the app able to look but not touch, whatever the sign-in's role allows. The server refuses every change, the header says **Read-only**, and no change is offered.
