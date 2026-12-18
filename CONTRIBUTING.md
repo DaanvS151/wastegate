@@ -73,6 +73,8 @@ $env:WASTEGATE_PERF = 1; go test -run Speed -v ./internal/app   # million-blob s
 go test -run XXX -bench . -benchmem ./internal/listing          # parser benchmark
 ```
 
+**A misbehaving Blob service:** `WASTEGATE_FAKE_HOSTILE=1 go test ./internal/app` runs the same tests against a stand-in service with tiny list pages, list answers refused or cut short, and reads that break off halfway. Every test must pass the same: a partial answer never passes for a whole one. CI runs it on Linux.
+
 **Fuzz tests** feed the parsers of what comes from outside (List Blobs responses, Parquet footers and pages, Delta logs) arbitrary bytes. `go test` runs their seeds and every input that once failed (`testdata/fuzz`); to search for more, run one target at a time:
 
 ```sh

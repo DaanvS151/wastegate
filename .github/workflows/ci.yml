@@ -1,6 +1,7 @@
 # Checks every push to main and every pull request: formatting, vet,
 # staticcheck and known vulnerabilities; every test on Windows and Linux, the
-# interface tests in a real browser included, and the race detector on Linux;
+# interface tests in a real browser included, and on Linux the race detector
+# and a run against a misbehaving Blob service;
 # and the Windows release files, built and run as they ship (package.yml).
 # release.yml calls it with the tag's version before it publishes anything.
 name: CI
@@ -70,6 +71,15 @@ jobs:
       - name: Race detector
         if: runner.os == 'Linux'
         run: go test -count=1 -race ./internal/...
+
+      # The same tests against a Blob service that misbehaves: tiny pages, list
+      # answers refused or cut short, reads that break off. A partial answer
+      # must never pass for a whole one.
+      - name: Hostile service
+        if: runner.os == 'Linux'
+        env:
+          WASTEGATE_FAKE_HOSTILE: "1"
+        run: go test -count=1 ./internal/app/
 
   package:
     uses: ./.github/workflows/package.yml

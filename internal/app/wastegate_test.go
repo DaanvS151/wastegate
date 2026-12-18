@@ -29,6 +29,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -155,6 +156,7 @@ type fakeAccount struct {
 	forbidden      string // this container answers 403
 	cutPrefix      string // the first listing of this prefix drops the connection mid-body
 	cut            atomic.Bool
+	hostileN       atomic.Int64      // requests counted for hostileFake
 	key            *sharedKeyPolicy  // when set, requests must carry a valid Shared Key signature
 	maxPage        int               // when set, list pages hold at most this many items
 	staged         map[string][]byte // uploaded blocks not committed yet: container/name/blockid
@@ -170,6 +172,7 @@ type fakeAccount struct {
 	listRefused    bool              // the account refuses to list its containers
 	keyOff         bool              // the account turns key access off: Shared Key requests are refused
 	failTier       string            // the next tier change of this blob fails, once
+	failGet        string            // reading this blob's content is refused (403)
 	clock          time.Duration     // the service's clock runs this far ahead of the PC's (behind when negative)
 	keyReqs        atomic.Int64      // requests signed with the account key
 	hns            bool              // with softDelete: deletes answer a deletion ID, as Data Lake does
@@ -200,8 +203,23 @@ func newFake(blobs map[string][]*fakeBlob) *fakeAccount {
 	for _, b := range blobs {
 		sort.SliceStable(b, func(i, j int) bool { return b[i].name < b[j].name })
 	}
-	return &fakeAccount{conts: blobs}
+	f := &fakeAccount{conts: blobs}
+	if hostileFake {
+		f.maxPage = 3
+	}
+	return f
 }
+
+// hostileFake (WASTEGATE_FAKE_HOSTILE=1) makes every fake Blob service
+// misbehave the way real networks and services do: tiny list pages, a list
+// response now and then that is refused (503) or ends early but cleanly, and
+// a blob read now and then that breaks off halfway. The whole suite should
+// pass the same; what differs shows where the app takes a partial answer for
+// a whole one.
+var hostileFake = os.Getenv("WASTEGATE_FAKE_HOSTILE") != ""
+
+// hostileFaults: the failures too, not only the tiny pages ("pages" turns them off).
+var hostileFaults = hostileFake && os.Getenv("WASTEGATE_FAKE_HOSTILE") != "pages"
 
 func xmlText(s string) string {
 	var sb strings.Builder
@@ -568,9 +586,21 @@ func (f *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.Set("Content-Length", strconv.FormatInt(b.size, 10))
 			return
 		}
+		if f.failGet != "" && b.name == f.failGet {
+			fakeError(w, 403, "AuthorizationPermissionMismatch")
+			return
+		}
 		data := b.data
 		if data == nil {
 			data = content(b.name, b.size)
+		}
+		if hostileFaults && r.Header.Get("x-ms-range") == "" && len(data) > 64 && f.hostileN.Add(1)%9 == 0 {
+			conn, buf, _ := w.(http.Hijacker).Hijack() // breaks off halfway
+			fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nETag: %s\r\n\r\n", len(data), etagOf(b))
+			buf.Write(data[:len(data)/2])
+			buf.Flush()
+			conn.Close()
+			return
 		}
 		if rg := r.Header.Get("x-ms-range"); strings.HasPrefix(rg, "bytes=") { // "bytes=A-" or "bytes=A-B"
 			lo, hi, _ := strings.Cut(strings.TrimPrefix(rg, "bytes="), "-")
@@ -626,8 +656,16 @@ func (f *fakeAccount) list(w http.ResponseWriter, cont string, blobs []*fakeBlob
 		return
 	}
 	i := sort.Search(len(blobs), func(i int) bool { return blobs[i].name >= prefix })
+	// The marker names where to go on, as Azure's does: the next name, and how
+	// many entries of that name (versions, snapshots) were listed already. An
+	// index would shift when blobs are deleted between pages.
 	if m := q.Get("marker"); m != "" {
-		i, _ = strconv.Atoi(m)
+		k, name, _ := strings.Cut(m, ":") // "count:name"
+		skip, _ := strconv.Atoi(k)
+		i = sort.Search(len(blobs), func(i int) bool { return blobs[i].name >= name })
+		for ; skip > 0 && i < len(blobs) && blobs[i].name == name; skip-- {
+			i++
+		}
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, `<?xml version="1.0" encoding="utf-8"?><EnumerationResults ServiceEndpoint="http://fake/" ContainerName="%s"><Prefix>%s</Prefix><Delimiter>%s</Delimiter><Blobs>`,
@@ -685,10 +723,25 @@ func (f *fakeAccount) list(w http.ResponseWriter, cont string, blobs []*fakeBlob
 	}
 	next := ""
 	if i < len(blobs) && strings.HasPrefix(blobs[i].name, prefix) {
-		next = strconv.Itoa(i)
+		k := 0
+		for j := i - 1; j >= 0 && blobs[j].name == blobs[i].name; j-- {
+			k++
+		}
+		next = strconv.Itoa(k) + ":" + blobs[i].name
 	}
-	fmt.Fprintf(&sb, `</Blobs><NextMarker>%s</NextMarker></EnumerationResults>`, next)
+	fmt.Fprintf(&sb, `</Blobs><NextMarker>%s</NextMarker></EnumerationResults>`, xmlText(next))
 	body := sb.String()
+	if hostileFaults {
+		switch k := f.hostileN.Add(1); {
+		case k%7 == 0:
+			fakeError(w, 503, "ServerBusy")
+			return
+		case k%5 == 0: // ends early, but as a whole response
+			w.Header().Set("Content-Type", "application/xml")
+			w.Write([]byte(body[:len(body)*2/3]))
+			return
+		}
+	}
 	if f.cutPrefix != "" && prefix == f.cutPrefix && f.cut.CompareAndSwap(false, true) {
 		conn, buf, _ := w.(http.Hijacker).Hijack()
 		fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: %d\r\n\r\n%s", len(body), body[:len(body)/2])
@@ -2178,6 +2231,9 @@ func TestMain(m *testing.M) {
 	if err == nil {
 		os.Setenv("WASTEGATE_ACTIONS_DIR", adir)
 	}
+	if hostileFake {
+		retryDelay, walkRetry = 5*time.Millisecond, 5*time.Millisecond
+	}
 	code := m.Run()
 	if dir != "" {
 		os.RemoveAll(dir)
@@ -2338,7 +2394,11 @@ func (ac *appClient) state() map[string]any {
 
 func (ac *appClient) waitScan() {
 	ac.t.Helper()
-	for i := 0; i < 400; i++ {
+	tries := 400
+	if hostileFake { // three items a page: thousands of requests for a scan
+		tries *= 10
+	}
+	for i := 0; i < tries; i++ {
 		st := ac.state()
 		if !st["scan"].(map[string]any)["running"].(bool) && st["hasTree"].(bool) {
 			return
@@ -2541,7 +2601,7 @@ func TestAppFlow(t *testing.T) {
 	}
 	for _, b := range f.conts["logs"] {
 		if strings.HasPrefix(b.name, "app5/") {
-			t.Fatalf("folder not deleted: %s", b.name)
+			t.Fatalf("folder not deleted: %s; job %v", b.name, j)
 		}
 	}
 	if _, ok := f.conts["flat"]; ok {
@@ -2817,5 +2877,142 @@ func TestReadResumesOnlyTheSameBlob(t *testing.T) {
 	changeOnResume.Store(true)
 	if got, err := read(); !errors.Is(err, errBlobChanged) || resumed.Load() != 2 {
 		t.Errorf("a blob changed mid-read: %v after %d of %d bytes", err, len(got), len(data))
+	}
+}
+
+// lastJobOf waits for the newest job of a kind to finish and returns it.
+func (ac *appClient) lastJobOf(kind string) map[string]any {
+	ac.t.Helper()
+	for i := 0; i < 800; i++ {
+		for _, j := range ac.state()["jobs"].([]any) {
+			if jm := j.(map[string]any); jm["kind"] == kind {
+				if jm["status"] != "running" {
+					return jm
+				}
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	ac.t.Fatalf("no %s job finished", kind)
+	return nil
+}
+
+// A zip holds everything asked for or fails: a folder that can't be listed
+// fails it before anything is sent, and a blob that can't be read breaks the
+// download off, so the browser doesn't keep a smaller or broken zip.
+func TestZipCompleteOrFailed(t *testing.T) {
+	old := time.Now().Add(-48 * time.Hour)
+	f := newFake(map[string][]*fakeBlob{"c": {blob("d/a.txt", 100, old), blob("d/b.txt", 200, old), blob("d/sub/c.txt", 300, old)}})
+	ac := openFake(t, f)
+	zipOf := func() (int, []byte, error) {
+		var zr map[string]string
+		if code := ac.call("POST", "/api/zip", map[string]any{"items": []opItem{{Cont: "c", Path: "d", Kind: "folder"}}}, &zr); code != 200 || zr["id"] == "" {
+			t.Fatalf("zip request: %d %v", code, zr)
+		}
+		resp, err := ac.c.Get(ac.base + "/api/download?zip=" + zr["id"])
+		if err != nil {
+			return 0, nil, err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		return resp.StatusCode, body, err
+	}
+	code, body, err := zipOf()
+	if z, zerr := zip.NewReader(bytes.NewReader(body), int64(len(body))); err != nil || code != 200 || zerr != nil || len(z.File) != 3 {
+		t.Fatalf("whole zip: %d %v %v", code, err, zerr)
+	}
+	f.mu.Lock()
+	f.failPrefix = "d/sub/"
+	f.mu.Unlock()
+	if code, _, err = zipOf(); err != nil || code != 502 {
+		t.Errorf("a folder that can't be listed: HTTP %d, %v", code, err)
+	}
+	if j := ac.lastJobOf("zip"); j["status"] != "failed" {
+		t.Errorf("its job: %v", j)
+	}
+	f.mu.Lock()
+	f.failPrefix, f.failGet = "", "d/b.txt"
+	f.mu.Unlock()
+	code, body, err = zipOf()
+	if _, zerr := zip.NewReader(bytes.NewReader(body), int64(len(body))); err == nil && (code == 200 || zerr == nil) {
+		t.Errorf("a blob that can't be read: HTTP %d, a zip of %d bytes that opens", code, len(body))
+	}
+	if j := ac.lastJobOf("zip"); j["status"] != "failed" {
+		t.Errorf("its job: %v", j)
+	}
+	// A big blob fails after part of the zip is sent: the download breaks off.
+	f.mu.Lock()
+	f.insert("c", blob("d/m.jpg", 256<<10, old)) // stored, not compressed: it reaches the browser before the failure
+	f.insert("c", blob("d/z-big.bin", 12<<20, old))
+	f.failGet = "d/z-big.bin"
+	f.mu.Unlock()
+	if code, body, err = zipOf(); err == nil {
+		t.Errorf("a big blob that can't be read: HTTP %d, %d bytes read without an error", code, len(body))
+	}
+	if j := ac.lastJobOf("zip"); j["status"] != "failed" {
+		t.Errorf("its job: %v", j)
+	}
+	// A zip download asked for twice (a retry) doesn't become a zip of nothing.
+	var zr map[string]string
+	ac.call("POST", "/api/zip", map[string]any{"items": []opItem{{Cont: "c", Path: "d/a.txt", Kind: "file"}, {Cont: "c", Path: "d/sub", Kind: "folder"}}}, &zr)
+	f.mu.Lock()
+	f.failGet = ""
+	f.mu.Unlock()
+	if code := ac.call("GET", "/api/download?zip="+zr["id"], nil, &body); code != 200 {
+		t.Errorf("zip: HTTP %d", code)
+	}
+	if code := ac.call("GET", "/api/download?zip="+zr["id"], nil, &body); code != 404 {
+		t.Errorf("the same zip again: HTTP %d", code)
+	}
+}
+
+// Blobs that would land on one file on this PC (names that differ only by
+// case on Windows and macOS, or two selected files of the same name) are
+// each downloaded to a file of their own.
+func TestDownloadKeepsCollidingNames(t *testing.T) {
+	old := time.Now().Add(-48 * time.Hour)
+	mk := func(n string, data string) *fakeBlob {
+		b := blob(n, int64(len(data)), old)
+		b.data = []byte(data)
+		return b
+	}
+	f := newFake(map[string][]*fakeBlob{"c": {mk("d/Report.csv", "upper case"), mk("d/report.csv", "lower case"), mk("e/report.csv", "another folder"), mk("f/report.csv", "a third folder")}})
+	ac := openFake(t, f)
+	dest := t.TempDir()
+	j := ac.job(jobReq{Kind: "download", Dest: dest, Items: []opItem{{Cont: "c", Path: "d", Kind: "folder", Count: 2},
+		{Cont: "c", Path: "e/report.csv", Kind: "file", Size: 14}, {Cont: "c", Path: "f/report.csv", Kind: "file", Size: 14}}})
+	if j["status"] != "done" || num(j["done"]) != 4 {
+		t.Fatalf("download: %v", j)
+	}
+	got := map[string]int{}
+	filepath.WalkDir(dest, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			b, _ := os.ReadFile(p)
+			got[string(b)]++
+		}
+		return nil
+	})
+	if got["upper case"] != 1 || got["lower case"] != 1 || got["another folder"] != 1 || got["a third folder"] != 1 || len(got) != 4 {
+		t.Errorf("files downloaded, by content: %v", got)
+	}
+}
+
+// An upload whose body ends before its length is refused, small or large: a
+// file cut short isn't stored as if whole.
+func TestShortUploadRefused(t *testing.T) {
+	f := newFake(map[string][]*fakeBlob{"c": {}})
+	ac := openFake(t, f)
+	for _, size := range []int64{1000, uploadBlock + 1000} {
+		short := io.MultiReader(bytes.NewReader(make([]byte, size/2)), iotest.ErrReader(io.ErrUnexpectedEOF))
+		if _, _, _, err := uploadStream(context.Background(), ac.a.conn.client, "c", "cut.bin", short, size, "", false); err == nil {
+			t.Errorf("%d bytes cut in half: stored", size)
+		}
+		f.mu.Lock()
+		_, b := f.findLive("c", "cut.bin")
+		f.mu.Unlock()
+		if b != nil {
+			t.Errorf("%d bytes cut in half: a blob of %d bytes was written", size, b.size)
+		}
 	}
 }
