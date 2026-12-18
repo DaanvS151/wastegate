@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -54,6 +55,25 @@ func TestParseBlobPage(t *testing.T) {
 	}
 	if len(big.Blobs) != 5000 || big.Blobs[4999].Size != 5999 || big.Blobs[0].Tier != 2 || big.NextMarker == "" {
 		t.Errorf("big page: %d blobs, last %+v", len(big.Blobs), big.Blobs[len(big.Blobs)-1])
+	}
+}
+
+// A response cut short anywhere, between blobs, inside one, right after one or
+// before its next-page marker, is an error: never a smaller listing.
+func TestParseRejectsTruncated(t *testing.T) {
+	doc := azurePage(3)
+	for i := 0; i < len(doc); i++ {
+		var p Page
+		if err := Parse(bufio.NewReaderSize(bytes.NewReader(doc[:i]), 64<<10), &p); !errors.Is(err, ErrTruncated) {
+			t.Fatalf("cut at %d (%q): %v, %d blobs", i, doc[max(0, i-20):i], err, len(p.Blobs))
+		}
+	}
+	// Complete, with or without a newline after it, and an empty page.
+	for _, d := range [][]byte{doc, append(doc, '\n'), []byte(`<?xml version="1.0" encoding="utf-8"?><EnumerationResults ServiceEndpoint="x"><Blobs /><NextMarker /></EnumerationResults>`)} {
+		var p Page
+		if err := Parse(bufio.NewReader(bytes.NewReader(d)), &p); err != nil {
+			t.Errorf("complete response: %v", err)
+		}
 	}
 }
 

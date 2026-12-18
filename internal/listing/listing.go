@@ -103,15 +103,23 @@ func blobField(name []byte) field {
 // ErrTokenTooLong means one element didn't fit the reader's buffer.
 var ErrTokenTooLong = errors.New("list response: token longer than the read buffer")
 
-// Parse reads one List Blobs response from r into p.
+// ErrTruncated means the response ended before its closing tag: blobs or the
+// marker for the next page may be missing.
+var ErrTruncated = errors.New("list response ended early")
+
+// Parse reads one List Blobs response from r into p. Only a response that
+// reaches its closing </EnumerationResults> is complete.
 func Parse(r *bufio.Reader, p *Page) error {
 	var cur *Blob
-	inPrefix, encoded := false, false
+	inPrefix, encoded, closed := false, false, false
 	want := fNone
 	for {
 		text, err := r.ReadSlice('<')
 		if err != nil {
 			if err == io.EOF {
+				if !closed {
+					return ErrTruncated
+				}
 				return nil
 			}
 			if err == bufio.ErrBufferFull {
@@ -128,6 +136,9 @@ func Parse(r *bufio.Reader, p *Page) error {
 			if err == bufio.ErrBufferFull {
 				return ErrTokenTooLong
 			}
+			if err == io.EOF { // inside a tag
+				return ErrTruncated
+			}
 			return err
 		}
 		tag = tag[:len(tag)-1]
@@ -140,6 +151,8 @@ func Parse(r *bufio.Reader, p *Page) error {
 				cur = nil
 			case "BlobPrefix":
 				inPrefix = false
+			case "EnumerationResults":
+				closed = true
 			}
 			continue
 		}
