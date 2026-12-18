@@ -97,6 +97,10 @@ type actionLog struct {
 	seq atomic.Int64
 	// running holds the actions in progress, so a list shows their counts live.
 	running map[string]*actionRec
+	// compactAt is the size log.jsonl may reach before it's compacted again:
+	// twice what the last compaction kept, so a log of many kept actions isn't
+	// rewritten on every change.
+	compactAt int64
 }
 
 // actionsDir is where the log lives: next to the exe in portable mode, otherwise
@@ -287,8 +291,8 @@ func (r *actionRec) id() string {
 	return r.a.ID
 }
 
-// write appends a state line to log.jsonl, compacting the file when it grows.
-// write appends the action's state to the log, synced to disk.
+// write appends the action's state to log.jsonl, synced to disk, and compacts
+// the file when it has grown.
 func (l *actionLog) write(a action) error {
 	if l.dir == "" {
 		return errors.New("no folder to keep the action log in")
@@ -311,24 +315,31 @@ func (l *actionLog) write(a action) error {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if fi, serr := os.Stat(p); serr == nil && fi.Size() > 4<<20 {
+	if fi, serr := os.Stat(p); serr == nil && fi.Size() > max(4<<20, l.compactAt) {
 		l.compactLocked()
 	}
 	return err
 }
 
-const keepActions = 2000
+// History keeps the newest keepActions actions, and older ones for up to
+// keepUndoable while they can still be undone: soft delete keeps data for at
+// most a year. An action dropped loses its changes file, so its undo too.
+const (
+	keepActions  = 2000
+	keepUndoable = 365 * 24 * time.Hour
+)
 
-// compactLocked keeps the last state of the newest actions and drops the rest,
-// with their change files.
+// compactLocked keeps the last state of the actions History keeps and drops
+// the rest, with their change files.
 func (l *actionLog) compactLocked() {
 	all := l.readLocked()
-	keep := all
-	if len(keep) > keepActions {
-		for _, a := range keep[keepActions:] {
+	keep := make([]action, 0, min(len(all), keepActions))
+	for i, a := range all {
+		if i < keepActions || time.Since(a.Started) < keepUndoable && planUndo(a).OK {
+			keep = append(keep, a)
+		} else {
 			os.Remove(filepath.Join(l.dir, a.ID+".jsonl"))
 		}
-		keep = keep[:keepActions]
 	}
 	p := filepath.Join(l.dir, "log.jsonl")
 	tmp := p + ".tmp"
@@ -341,8 +352,12 @@ func (l *actionLog) compactLocked() {
 		b, _ := json.Marshal(keep[i])
 		w.Write(append(b, '\n'))
 	}
-	if w.Flush() == nil && f.Close() == nil {
+	// On disk before it replaces the log: a power cut mustn't leave it empty.
+	if w.Flush() == nil && f.Sync() == nil && f.Close() == nil {
 		os.Rename(tmp, p)
+		if fi, err := os.Stat(p); err == nil {
+			l.compactAt = 2 * fi.Size()
+		}
 	} else {
 		f.Close()
 		os.Remove(tmp)

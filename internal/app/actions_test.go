@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -489,6 +490,63 @@ func TestActionIDsUnique(t *testing.T) {
 			seen[r.id()] = true
 			r.finish(nil, jobEnd{})
 		}
+	}
+}
+
+// History keeps the newest actions, and older ones while they can still be
+// undone, for up to a year; what it drops goes with its changes file.
+func TestActionLogKeepsWhatCanBeUndone(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	day := 24 * time.Hour
+	var lines []byte
+	add := func(a action) {
+		b, _ := json.Marshal(a)
+		lines = append(append(lines, b...), '\n')
+		os.WriteFile(filepath.Join(dir, a.ID+".jsonl"), []byte(`{"c":"c","n":"x"}`+"\n"), 0o600)
+	}
+	for i := 0; i < keepActions; i++ { // the newest: kept whatever they are
+		add(action{ID: fmt.Sprintf("new-%d", i), Kind: "tier", Status: "done", Changes: 0, Started: now.Add(-time.Duration(i) * time.Minute)})
+	}
+	soft := &protection{Known: true, SoftDelete: true, Days: 90}
+	old := now.Add(-30 * day)
+	kept := []action{
+		{ID: "delete-in-soft-delete", Kind: "delete", Status: "done", Changes: 3, Started: old, Ended: old, Protect: soft},
+		{ID: "tier-months-ago", Kind: "tier", Status: "done", Changes: 2, Started: now.Add(-200 * day)},
+	}
+	dropped := []action{
+		{ID: "undone", Kind: "tier", Status: "done", Changes: 2, Started: old, UndoneBy: "x"},
+		{ID: "nothing-changed", Kind: "tier", Status: "failed", Started: old},
+		{ID: "soft-delete-over", Kind: "delete", Status: "done", Changes: 3, Started: now.Add(-100 * day), Ended: now.Add(-100 * day), Protect: soft},
+		{ID: "over-a-year", Kind: "tier", Status: "done", Changes: 2, Started: now.Add(-400 * day)},
+	}
+	for _, a := range append(slices.Clone(kept), dropped...) {
+		add(a)
+	}
+	os.WriteFile(filepath.Join(dir, "log.jsonl"), lines, 0o600)
+	l := newActionLog(dir)
+	l.mu.Lock()
+	l.compactLocked()
+	l.mu.Unlock()
+	have := map[string]bool{}
+	for _, a := range l.list() {
+		have[a.ID] = true
+	}
+	if len(have) != keepActions+len(kept) {
+		t.Errorf("kept %d actions, want %d", len(have), keepActions+len(kept))
+	}
+	for _, a := range kept {
+		if !have[a.ID] || !fileExists(filepath.Join(dir, a.ID+".jsonl")) {
+			t.Errorf("%s: dropped, but it can still be undone", a.ID)
+		}
+	}
+	for _, a := range dropped {
+		if have[a.ID] || fileExists(filepath.Join(dir, a.ID+".jsonl")) {
+			t.Errorf("%s: kept", a.ID)
+		}
+	}
+	if l.compactAt == 0 {
+		t.Error("no size set for the next compaction")
 	}
 }
 
