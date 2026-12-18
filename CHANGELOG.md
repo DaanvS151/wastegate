@@ -4,38 +4,42 @@ Notable changes to Wastegate, newest first. Versions follow [semantic versioning
 
 ## 0.7.0 - 2026-12-18
 
-Safer changes and whole answers: every change is recorded before it's made, deletes keep to what was reviewed, a read-only mode, and a partial answer from Azure is never taken for a whole one.
+Changes to Azure are safer, and Wastegate no longer treats a partial answer from Azure as a complete one. This release also adds a read-only mode.
 
 ### Added
-- **Read-only mode:** `--read-only`, or `WASTEGATE_READ_ONLY=1`, starts the app able to look but not touch, whatever the sign-in's role allows. The server refuses every change, the header says **Read-only**, and no change is offered.
-- [Privacy](docs/privacy.md): what stays on your PC, what goes to Microsoft, what a report holds, and how to remove it all.
-- A [sample report](docs/sample-report.html) of the made-up company, and a **download** link in the README.
-- Releases carry a signed build provenance for each file: `gh attestation verify Wastegate.exe --repo DaanvS151/wastegate`. The install docs show how to install one fixed version.
-- Fuzz tests for the parsers of what comes from outside: List Blobs responses, Parquet footers and pages, and Delta logs.
+- **Read-only mode.** Start with `--read-only` (or set `WASTEGATE_READ_ONLY=1`) to browse without being able to change anything, whatever your Azure role allows. The header shows **Read-only**, and the server refuses every change.
+- A [privacy page](docs/privacy.md): what Wastegate keeps on your PC, what it sends to Microsoft, what a saved report contains, and how to remove all of it.
+- A [sample report](docs/sample-report.html) built from made-up data. Download it and open it in a browser to see what a report looks like.
+- A download link in the README.
+- Signed build provenance for every release file. Check a download with `gh attestation verify Wastegate.exe --repo DaanvS151/wastegate`. The install guide also shows how to install a specific version.
 
 ### Changed
-- A change starts only if the action log can record it, each change is written as it's made, a job stops if the log can no longer be written, and a job shows as ended only once its record is complete.
-- An undo that failed or stopped part-way can be run again: what it already put back counts as done.
-- Deletes remove only what was reviewed: a blob added or changed since the scan stays, and the job names it. A Data Lake folder holding one is deleted blob by blob instead of whole, and a container holding one isn't deleted.
-- Only the page's own scripts run: each page gets a fresh nonce, and saved reports carry the same policy, with no network access.
-- Savings say what they assume ("at the last 30 days' reads") instead of "at least".
+- Every change is recorded in the action log before it's made. If the log can't be written, the change doesn't start, and a job that loses its log part-way stops.
+- An undo that failed or stopped part-way can be run again. It skips what the first attempt already restored.
+- Deletes remove only what you reviewed. Blobs added or changed after the scan are left alone, and the job names them. A Data Lake folder holding such a blob is deleted blob by blob, and a container holding one isn't deleted.
+- History keeps actions beyond the newest 2,000 for up to a year, as long as they can still be undone. Before, anything past 2,000 lost its undo. The guide now says how safe the log is: it's written to disk every 2 seconds and when an action ends.
+- Savings estimates say what they assume ("at the last 30 days' reads") instead of "at least".
+- The app's page runs only its own scripts, enforced by a Content-Security-Policy with a new nonce for every page. Saved reports carry the same policy and can't make network requests.
 - The benchmarks in [How it works](docs/how-it-works.md) say which were simulated and which were measured on real data.
-- GitHub Actions are pinned to commits.
-- History keeps older actions for up to a year while they can still be undone, beyond the newest 2,000; before, anything past 2,000 lost its undo. The guide says how safe the record is: on disk every 2 seconds and when an action ends.
 
 ### Fixed
-- Billed costs read only the first page of a Cost Management answer. Every page is now read, and if any fails no total is shown. Next-page links are followed only on the service that gave them.
-- A List Blobs response that ended early, before its closing tag, was read as a shorter list. It now fails and is asked again.
-- A download resumed after a broken connection could join two versions of a blob that changed in between. It now resumes only the same blob and fails otherwise.
-- A power cut while the action log was being compacted could leave it empty: the new file is now on disk before it replaces the old one.
-- An edit was saved before its action-log record was begun, so with the log unwritable it was made unrecorded. The record now comes first, as for every other change.
-- An upload under 8 MiB whose connection broke part-way was stored as a shorter file. It now fails.
-- A zip download left out folders that couldn't be listed, put a short error text in place of a blob that couldn't be read, and ended a zip that failed part-way as if it were complete. A zip now holds everything asked for, or the download fails and the browser says so.
-- Downloading to a folder wrote blobs whose names differ only by case (or two selected files of the same name) to the same file. Each now gets a file of its own.
-- Reading a Delta log or previewing a file failed when the connection broke mid-read; it's now tried again.
-- Malformed Parquet files could crash the app or keep it busy for minutes: footers with impossible sizes or schemas, negative page sizes and dictionary indexes, and oversized delta blocks are now refused as malformed.
-- A malformed Content-MD5 in a listing could crash a scan.
-- Uninstalling removed the whole install folder, including a portable `wastegate.json` and its data kept there; it now removes only Wastegate's own files, and the folder only when nothing else is in it.
+- Billed costs used only the first page of a Cost Management response. All pages are now read, and if any page fails, no total is shown.
+- A blob listing cut off before its end was accepted as a shorter list. It's now rejected and requested again.
+- A resumed download could combine two versions of a blob that changed in between. It now resumes only if the blob is unchanged, and fails otherwise.
+- An edit was saved before its action-log entry was created, so it could happen without a record. The entry now comes first.
+- An upload under 8 MiB whose connection dropped part-way was saved as a shorter file. It now fails.
+- A zip download could leave out folders that couldn't be listed, hold an error message in place of a blob that couldn't be read, or stop early and still look complete. A zip now holds everything requested, or the download fails.
+- Blobs whose names differ only in case, such as `Report.csv` and `report.csv`, or two selected files with the same name, were downloaded to the same file. Each now gets its own, for example `report (2).csv`.
+- Reading a Delta log or previewing a file failed when the connection dropped mid-read. It now retries.
+- A power cut while the action log was being compacted could leave it empty. The new file is now on disk before it replaces the old one.
+- Malformed Parquet files could crash the app or keep it busy for minutes. They're now rejected as malformed.
+- A malformed Content-MD5 value in a blob listing could crash a scan.
+- Uninstalling deleted the whole install folder, including a portable `wastegate.json` and its data. It now removes only Wastegate's own files, and the folder only if nothing else is in it.
+
+### For contributors
+- Fuzz tests for the parsers that read data from outside: List Blobs responses, Parquet footers and pages, and Delta logs.
+- `WASTEGATE_FAKE_HOSTILE=1` runs the tests against a stand-in Blob service that sends tiny pages, refused or cut-off responses, and broken downloads. CI runs it on Linux.
+- GitHub Actions are pinned to commit SHAs.
 
 ## 0.6.0 - 2026-12-17
 
