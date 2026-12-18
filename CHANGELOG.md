@@ -2,7 +2,9 @@
 
 Notable changes to Wastegate, newest first. Versions follow [semantic versioning](https://semver.org); the format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 0.7.1 - 2026-12-18
+
+One fix, for deleting a file right after uploading it.
 
 ### Fixed
 - Deleting a file right after uploading it could leave it in place as "changed since the scan". The time a folder was listed again is now taken from Azure's own clock, not converted from this PC's, which could be a second off.
