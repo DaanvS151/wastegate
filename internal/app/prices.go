@@ -76,7 +76,14 @@ func productOf(kind string, hns bool, redundancy string) string {
 
 var priceCache sync.Map // key -> *priceTable
 
-// fetchPrices reads list prices from the public Azure Retail Prices API.
+// pricesBase is the Azure Retail Prices API (tests point it elsewhere).
+var pricesBase = "https://prices.azure.com"
+
+// pricesURL asks the Retail Prices API for the items a filter selects.
+func pricesURL(currency, filter string) string {
+	return pricesBase + "/api/retail/prices?currencyCode=" + url.QueryEscape("'"+currency+"'") + "&$filter=" + url.QueryEscape(filter)
+}
+
 // pagePrice is the list price per GB-month of standard page blobs, 0 if unknown.
 func pagePrice(ctx context.Context, client *http.Client, region, kind, red, currency string) float64 {
 	prod := "Standard Page Blob v2"
@@ -84,8 +91,7 @@ func pagePrice(ctx context.Context, client *http.Client, region, kind, red, curr
 		prod = "Standard Page Blob"
 	}
 	filter := fmt.Sprintf("serviceName eq 'Storage' and armRegionName eq '%s' and priceType eq 'Consumption' and productName eq '%s' and meterName eq '%s Data Stored'", region, prod, red)
-	u := "https://prices.azure.com/api/retail/prices?currencyCode=" + url.QueryEscape("'"+currency+"'") + "&$filter=" + url.QueryEscape(filter)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, pricesURL(currency, filter), nil)
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0
@@ -109,6 +115,8 @@ func pagePrice(ctx context.Context, client *http.Client, region, kind, red, curr
 	return 0
 }
 
+// fetchPrices reads an account's list prices from the public Azure Retail
+// Prices API: per GB-month by tier, per operation and per GB retrieved.
 func fetchPrices(ctx context.Context, region, kind, sku string, hns bool, currency string) (*priceTable, error) {
 	red := redundancyOf(sku)
 	prod := productOf(kind, hns, red)
@@ -121,7 +129,7 @@ func fetchPrices(ctx context.Context, region, kind, sku string, hns bool, curren
 		return v.(*priceTable), nil
 	}
 	filter := fmt.Sprintf("serviceName eq '%s' and armRegionName eq '%s' and priceType eq 'Consumption' and productName eq '%s' and (contains(meterName, 'Data Stored') or contains(meterName, 'Write Operations') or contains(meterName, 'Read Operations') or contains(meterName, 'Data Retrieval'))", service, region, prod)
-	u := "https://prices.azure.com/api/retail/prices?currencyCode=" + url.QueryEscape("'"+currency+"'") + "&$filter=" + url.QueryEscape(filter)
+	u := pricesURL(currency, filter)
 	pt := &priceTable{Currency: currency, Region: region, Redundancy: red, Product: prod}
 	client := &http.Client{Timeout: 20 * time.Second}
 	found := false
@@ -197,7 +205,9 @@ func fetchPrices(ctx context.Context, region, kind, sku string, hns bool, curren
 				pt.PerGB[tier] = it.Price
 			}
 		}
-		u = r.Next
+		if u = r.Next; u != "" && !sameService(u, pricesBase) {
+			return nil, fmt.Errorf("price list: a next page outside the price service: %.80s", u)
+		}
 	}
 	if !found {
 		return nil, fmt.Errorf("no list prices for %s %s in %s", prod, red, region)
