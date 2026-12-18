@@ -697,6 +697,10 @@ func TestUILifecycleBuilder(t *testing.T) {
 	// Undo, newest first: the policy goes back to one rule, then to none.
 	u.click(`[data-tab="activity"]`)
 	for i, want := range []int{1, 0} {
+		// History updates when the apply's job has ended: wait until the newest
+		// rule's action is the one on top, or the undo would be of the other.
+		u.until(fmt.Sprintf(`(() => { const b = document.querySelector("#hist .hrow:not(.undone) [data-undo]"); return !!b && b.closest(".hrow").textContent.includes(%q); })()`,
+			[]string{"expireBackups", "coolLogs"}[i]))
 		u.press(`#hist .hrow:not(.undone) [data-undo]`)
 		n := u.jobCount()
 		u.clickText("dialog", "Undo")
