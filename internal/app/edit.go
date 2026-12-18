@@ -152,16 +152,26 @@ func (a *app) apiEditSave(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, err)
 		return
 	}
+	// The record first: a save that couldn't be written down isn't made.
+	rec := a.beginAction(conn, action{Kind: "edit", Title: "Edit " + path.Base(req.Path),
+		Items: []opItem{{Cont: req.Cont, Path: req.Path, Kind: "file", Size: int64(len(req.Text))}}})
+	if err := rec.ready(); err != nil {
+		rec.abandon(err.Error())
+		fail(w, 500, err)
+		return
+	}
 	res, err := saveText(r.Context(), conn.client, conn.HNS, req)
 	if err != nil {
+		rec.abandon("Not saved: " + explain(err).Error())
 		fail(w, 502, explain(err))
 		return
 	}
-	if !res.Conflict {
+	if res.Conflict {
+		rec.abandon("Not saved: the file changed after it was opened.")
+	} else {
 		size := res.Size
 		soft := !conn.HNS && conn.Svc != nil && conn.Svc.SoftDelete && res.Version == "" && res.Snapshot == ""
-		rec := a.beginAction(conn, action{Kind: "edit", Title: "Edit " + path.Base(req.Path),
-			Items: []opItem{{Cont: req.Cont, Path: req.Path, Kind: "file", Size: size}}, Kept: res.Version != "" || res.Snapshot != "" || soft})
+		rec.setKept(res.Version != "" || res.Snapshot != "" || soft)
 		rec.record(change{Cont: req.Cont, Name: req.Path, Size: size, ETag: res.ETag, Version: res.Version, Snapshot: res.Snapshot, SoftKept: soft})
 		a.jobs.startWith("edit", "Saved "+path.Base(req.Path), 1, size, rec, func(ctx context.Context, j *job) error {
 			j.add(1, size)

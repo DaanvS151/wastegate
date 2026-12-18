@@ -238,6 +238,9 @@ func uploadStream(ctx context.Context, c *blobClient, cont, name string, r io.Re
 	}
 	first = first[:n]
 	if n < uploadBlock { // the whole file fits in one request
+		if size >= 0 && int64(n) != size { // a body cut short reads as a smaller file
+			return int64(n), "", "", fmt.Errorf("got %d of %d bytes: the upload was cut short", n, size)
+		}
 		sum.Write(first)
 		hdr["x-ms-blob-type"] = "BlockBlob"
 		hdr["x-ms-blob-content-md5"] = base64.StdEncoding.EncodeToString(sum.Sum(nil))

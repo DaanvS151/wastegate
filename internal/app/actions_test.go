@@ -450,8 +450,11 @@ func TestUndoRetryAfterFailure(t *testing.T) {
 // couldn't be reviewed or undone.
 func TestNoChangeWithoutActionLog(t *testing.T) {
 	now := time.Now()
-	f := newFake(map[string][]*fakeBlob{"c": {{name: "keep.bin", size: 10, tier: "Hot", btype: "BlockBlob", mod: now, created: now}}})
+	f := newFake(map[string][]*fakeBlob{"c": {{name: "keep.bin", size: 10, tier: "Hot", btype: "BlockBlob", mod: now, created: now},
+		{name: "notes.txt", size: 3, data: []byte("old"), ctype: "text/plain", tier: "Hot", btype: "BlockBlob", mod: now, created: now}}})
 	ac := openFake(t, f)
+	var doc struct{ ETag string }
+	ac.call("GET", "/api/edit?cont=c&path=notes.txt", nil, &doc)
 	blocker := filepath.Join(t.TempDir(), "a-file")
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -473,6 +476,13 @@ func TestNoChangeWithoutActionLog(t *testing.T) {
 	resp.Body.Close()
 	if _, b := f.findLive("c", "new.txt"); resp.StatusCode != 500 || b != nil {
 		t.Errorf("upload: %d, written %v", resp.StatusCode, b != nil)
+	}
+	if doc.ETag == "" {
+		t.Fatal("the file to edit didn't open")
+	}
+	code := ac.call("POST", "/api/edit", editSave{Cont: "c", Path: "notes.txt", ETag: doc.ETag, Text: "new"}, nil)
+	if _, b := f.findLive("c", "notes.txt"); code != 500 || string(b.data) != "old" {
+		t.Errorf("edit: %d, the file now holds %q", code, b.data)
 	}
 }
 

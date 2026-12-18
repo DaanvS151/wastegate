@@ -275,6 +275,17 @@ func (r *actionRec) setTitle(t string) {
 	r.mu.Unlock()
 }
 
+// setKept says whether an edit's earlier content was kept somewhere, known
+// only once it's saved.
+func (r *actionRec) setKept(k bool) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.a.Kept = k
+	r.mu.Unlock()
+}
+
 func (r *actionRec) logError() string {
 	if r == nil {
 		return ""
