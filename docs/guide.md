@@ -60,8 +60,8 @@ Double-click a file, or press Space.
 ## Act
 
 - **Download:**
-  - a blob, or a folder or selection as a streamed `.zip`;
-  - or copy to a folder on this PC, 16 blobs at a time, keeping the structure, skipping files you already have and resuming broken transfers. A transfer resumes only from the same blob: if it changed in between, that file fails rather than mix two versions.
+  - a blob, or a folder or selection as a streamed `.zip`. A zip holds everything asked for or fails: a folder that can't be listed or a blob that can't be read stops it, and the browser shows the download as failed;
+  - or copy to a folder on this PC, 16 blobs at a time, keeping the structure, skipping files you already have and resuming broken transfers. A transfer resumes only from the same blob: if it changed in between, that file fails rather than mix two versions. Blobs that would land on one file on this PC, such as `Report.csv` and `report.csv` (Windows doesn't tell them apart), are saved as `report (2).csv` rather than overwrite each other.
 - **Change access tier** of blobs, folders or containers (Hot, Cool, Cold, Archive).
   - In a folder, blobs already in a cooler tier stay where they are unless you choose otherwise, and archived blobs are only rehydrated (hours, and charged) when you tick that, with the priority you pick. Choosing Hot moves everything up.
   - Tiers the account's redundancy doesn't have (Archive on ZRS, GZRS and RA-GZRS) aren't offered.

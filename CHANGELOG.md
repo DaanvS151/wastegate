@@ -26,6 +26,11 @@ Notable changes to Wastegate, newest first. Versions follow [semantic versioning
 - A List Blobs response that ended early, before its closing tag, was read as a shorter list. It now fails and is asked again.
 - A download resumed after a broken connection could join two versions of a blob that changed in between. It now resumes only the same blob and fails otherwise.
 - A power cut while the action log was being compacted could leave it empty: the new file is now on disk before it replaces the old one.
+- An edit was saved before its action-log record was begun, so with the log unwritable it was made unrecorded. The record now comes first, as for every other change.
+- An upload under 8 MiB whose connection broke part-way was stored as a shorter file. It now fails.
+- A zip download left out folders that couldn't be listed, put a short error text in place of a blob that couldn't be read, and ended a zip that failed part-way as if it were complete. A zip now holds everything asked for, or the download fails and the browser says so.
+- Downloading to a folder wrote blobs whose names differ only by case (or two selected files of the same name) to the same file. Each now gets a file of its own.
+- Reading a Delta log or previewing a file failed when the connection broke mid-read; it's now tried again.
 - Malformed Parquet files could crash the app or keep it busy for minutes: footers with impossible sizes or schemas, negative page sizes and dictionary indexes, and oversized delta blocks are now refused as malformed.
 - A malformed Content-MD5 in a listing could crash a scan.
 - Uninstalling removed the whole install folder, including a portable `wastegate.json` and its data kept there; it now removes only Wastegate's own files, and the folder only when nothing else is in it.
