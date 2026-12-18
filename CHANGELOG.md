@@ -19,8 +19,13 @@ Notable changes to Wastegate, newest first. Versions follow [semantic versioning
 - Savings say what they assume ("at the last 30 days' reads") instead of "at least".
 - The benchmarks in [How it works](docs/how-it-works.md) say which were simulated and which were measured on real data.
 - GitHub Actions are pinned to commits.
+- History keeps older actions for up to a year while they can still be undone, beyond the newest 2,000; before, anything past 2,000 lost its undo. The guide says how safe the record is: on disk every 2 seconds and when an action ends.
 
 ### Fixed
+- Billed costs read only the first page of a Cost Management answer. Every page is now read, and if any fails no total is shown. Next-page links are followed only on the service that gave them.
+- A List Blobs response that ended early, before its closing tag, was read as a shorter list. It now fails and is asked again.
+- A download resumed after a broken connection could join two versions of a blob that changed in between. It now resumes only the same blob and fails otherwise.
+- A power cut while the action log was being compacted could leave it empty: the new file is now on disk before it replaces the old one.
 - Malformed Parquet files could crash the app or keep it busy for minutes: footers with impossible sizes or schemas, negative page sizes and dictionary indexes, and oversized delta blocks are now refused as malformed.
 - A malformed Content-MD5 in a listing could crash a scan.
 - Uninstalling removed the whole install folder, including a portable `wastegate.json` and its data kept there; it now removes only Wastegate's own files, and the folder only when nothing else is in it.

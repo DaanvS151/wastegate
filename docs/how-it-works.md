@@ -10,6 +10,7 @@
 - **Confirmed and recorded changes.**
   - Deletes and tier changes always ask first, list every item, and say whether soft delete can undo them.
   - Every change is written to the action log on this PC as it's made, and History can undo most of them. A change the log can't record isn't made, and an undo that stopped part-way can be run again.
+  - The log file is forced to disk every 2 seconds and when an action ends, so closing Wastegate or a crash of it loses no records, and a power cut or Windows crash at most the last 2 seconds of them. History keeps the newest 2,000 actions, and older ones for up to a year while they can still be undone.
   - A delete removes what you reviewed: blobs added or changed since the scan stay.
   - Edits show every change before saving and never overwrite a file someone else changed.
   - Lifecycle rules are simulated before they're applied.
@@ -34,7 +35,8 @@ Every number says where it comes from: **measured** (listed or billed), **estima
 - **Delta logs, checked.** On 5 tables in a Data Lake account and all 26 tables of a Fabric Lakehouse, the version, file count and bytes matched delta-rs exactly. Row counts matched too. Where deletion vectors remove rows, they matched an independent replay with pyarrow (delta-rs counts rows before deletion vectors).
 - **OneLake, checked.** A workspace scan matched a full listing of every item to the byte, once Fabric's Iceberg metadata, which its recursive listing leaves out, is counted.
 - **What changed during the scan is counted:** on a busy account a listing isn't a snapshot, and the scan says how many blobs changed while it ran.
-- **No half-listed folders.** Dropped connections, throttling and server errors are retried from the same page, and a page that stalls is retried after 90 seconds.
+- **No half-listed folders.** Dropped connections, throttling and server errors are retried from the same page, and a page that stalls is retried after 90 seconds. A page that ends before its closing tag is retried too, never read as a shorter list.
+- **No partial totals.** A Cost Management answer on several pages is read to its last page, or not shown at all. A download that resumes after a broken connection continues only the same blob: if it changed, the download fails rather than mix two versions.
 
 ## Speed and footprint
 

@@ -61,7 +61,7 @@ Double-click a file, or press Space.
 
 - **Download:**
   - a blob, or a folder or selection as a streamed `.zip`;
-  - or copy to a folder on this PC, 16 blobs at a time, keeping the structure, skipping files you already have and resuming broken transfers.
+  - or copy to a folder on this PC, 16 blobs at a time, keeping the structure, skipping files you already have and resuming broken transfers. A transfer resumes only from the same blob: if it changed in between, that file fails rather than mix two versions.
 - **Change access tier** of blobs, folders or containers (Hot, Cool, Cold, Archive).
   - In a folder, blobs already in a cooler tier stay where they are unless you choose otherwise, and archived blobs are only rehydrated (hours, and charged) when you tick that, with the priority you pick. Choosing Hot moves everything up.
   - Tiers the account's redundancy doesn't have (Archive on ZRS, GZRS and RA-GZRS) aren't offered.
@@ -104,6 +104,10 @@ Undo works from that record, where Azure allows it:
 - **Lifecycle rules:** the account's policy is put back as it was before (or removed, if it had none), if nobody changed it since.
 
 Anything changed since is left as it is, and the undo says which. An undo is recorded too.
+
+**How safe the record is:** each change goes into the log file as soon as Azure confirms it, so the record stays if Wastegate is closed or crashes. The file is forced to disk every 2 seconds and when the action ends, so a power cut or Windows crash in the middle of a change can lose up to its last 2 seconds of records. Blobs deleted in that moment are still in soft delete, if it was on, and the Azure portal can restore them.
+
+**How long it's kept:** History keeps the newest 2,000 actions, and older ones for up to a year while they can still be undone. An action's blob-by-blob record, and so its undo, goes only when the action does.
 
 **What it did:** tier changes, deletes and lifecycle rules also record the account's size by tier and list price just before (from Azure Monitor, with a Microsoft Entra sign-in). Their details in History compare that with Azure Monitor's latest figures, e.g. "$12.40 / month less". Azure Monitor publishes about daily and lifecycle rules act within a day or two, so the difference shows up over the following days. It covers the whole account: anything else added or removed meanwhile counts too.
 
@@ -174,6 +178,7 @@ Findings come first, ranked by what they cost each month, and every card says wh
   - Billed costs come from Cost Management and need a sign-in that can read them. Cost Management data arrives a few hours late; Azure Monitor capacity about once a day.
 - **Gentle on Azure's limits:**
   - Cost Management throttles hard. Wastegate asks it at most once per account every 6 hours, with one query for last month and this month together, and keeps the figures on disk with saved scans. Callers asking at the same time share that query.
+  - An answer that runs to several pages is read to its last page. If any page fails, no total is shown, rather than a total from part of the meters.
   - Wastegate never retries a failed Cost Management query at once. When Cost Management says to wait, nothing is sent to that directory until then, and the last figures are shown with their time. Its limits are per directory, so one directory's wait doesn't hold up another's. An account that's still open asks once more when the wait is over; being told to wait again doubles the wait, up to an hour.
   - Azure Monitor capacity, which the account list shows for every account, is kept on disk for an hour, so a restart doesn't ask again.
 - **Data Lake accounts:**
