@@ -2767,3 +2767,55 @@ func TestPageNonce(t *testing.T) {
 		t.Errorf("an API response lets scripts run: %s %v", csp, st)
 	}
 }
+
+// A read that breaks off resumes from where it was, but only from the same
+// blob: one that changed in between fails the read instead of joining the
+// start of one version to the rest of another.
+func TestReadResumesOnlyTheSameBlob(t *testing.T) {
+	data := bytes.Repeat([]byte("0123456789"), 10_000)
+	var changeOnResume atomic.Bool
+	var resumed atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rg := r.Header.Get("x-ms-range")
+		if rg == "" { // the first read breaks off halfway
+			conn, buf, _ := w.(http.Hijacker).Hijack()
+			fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nETag: \"0x1\"\r\n\r\n", len(data))
+			buf.Write(data[:len(data)/2])
+			buf.Flush()
+			conn.Close()
+			return
+		}
+		resumed.Add(1)
+		etag := `"0x1"`
+		if changeOnResume.Load() { // written to in between
+			etag = `"0x2"`
+		}
+		if r.Header.Get("If-Match") != etag {
+			w.Header().Set("x-ms-error-code", "ConditionNotMet")
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		from, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(rg, "bytes="), "-"))
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, len(data)-1, len(data)))
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write(data[from:])
+	}))
+	t.Cleanup(srv.Close)
+	c := newBlobClient("acct", srv.URL+"/acct/", "sv=fake", nil, 4)
+	read := func() ([]byte, error) {
+		r, err := c.openBlob(context.Background(), "c", "f.bin")
+		if err != nil {
+			return nil, err
+		}
+		defer r.Close()
+		return io.ReadAll(r)
+	}
+	if got, err := read(); err != nil || !bytes.Equal(got, data) || resumed.Load() != 1 {
+		t.Fatalf("resumed read: %v, %d of %d bytes, %d resumes", err, len(got), len(data), resumed.Load())
+	}
+	changeOnResume.Store(true)
+	if got, err := read(); !errors.Is(err, errBlobChanged) || resumed.Load() != 2 {
+		t.Errorf("a blob changed mid-read: %v after %d of %d bytes", err, len(got), len(data))
+	}
+}

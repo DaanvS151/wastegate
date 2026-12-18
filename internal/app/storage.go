@@ -818,8 +818,9 @@ func (c *blobClient) setTier(ctx context.Context, cont, name, tier, priority str
 	return nil
 }
 
-// openBlob streams a blob from offset. The reader resumes with a range request
-// when the connection breaks, up to three times.
+// openBlob streams a blob. The reader resumes with a range request when the
+// connection breaks, up to three times, and only from the same blob: if it
+// changed in between, the read fails rather than join two versions.
 func (c *blobClient) openBlob(ctx context.Context, cont, name string) (*blobReader, error) {
 	r := &blobReader{c: c, ctx: ctx, cont: cont, name: name, size: -1}
 	if err := r.open(); err != nil {
@@ -834,21 +835,33 @@ type blobReader struct {
 	cont, name string
 	size, off  int64
 	modified   time.Time
+	etag       string // the blob as first opened: a resumed read continues only this one
 	body       io.ReadCloser
 	tries      int
 }
 
+// errBlobChanged: the blob changed while it was read, so the rest of it would
+// come from another version.
+var errBlobChanged = errors.New("the blob changed while it was being read; read it again")
+
 func (r *blobReader) open() error {
 	var h map[string]string
 	if r.off > 0 {
-		h = map[string]string{"x-ms-range": "bytes=" + strconv.FormatInt(r.off, 10) + "-"}
+		h = map[string]string{"x-ms-range": "bytes=" + strconv.FormatInt(r.off, 10) + "-", "If-Match": r.etag}
 	}
 	resp, err := r.c.do(r.ctx, http.MethodGet, r.c.urlFor(r.c.base, r.cont, r.name, nil), h)
 	if err != nil {
+		if r.off > 0 && statusOf(err) == http.StatusPreconditionFailed {
+			return errBlobChanged
+		}
 		return err
 	}
+	if r.off > 0 && resp.StatusCode != http.StatusPartialContent {
+		resp.Body.Close()
+		return fmt.Errorf("the read couldn't resume where it broke off (HTTP %d)", resp.StatusCode)
+	}
 	if r.size < 0 {
-		r.size = resp.ContentLength
+		r.size, r.etag = resp.ContentLength, resp.Header.Get("ETag")
 		if t, err := http.ParseTime(resp.Header.Get("Last-Modified")); err == nil {
 			r.modified = t
 		}
@@ -860,10 +873,14 @@ func (r *blobReader) open() error {
 func (r *blobReader) Read(p []byte) (int, error) {
 	n, err := r.body.Read(p)
 	r.off += int64(n)
-	if err != nil && err != io.EOF && r.off < r.size && r.tries < 3 && r.ctx.Err() == nil {
+	// Resumed only with the blob's ETag, which keeps the rest to the same version.
+	if err != nil && err != io.EOF && r.off < r.size && r.etag != "" && r.tries < 3 && r.ctx.Err() == nil {
 		r.body.Close()
 		r.tries++
 		if oerr := r.open(); oerr != nil {
+			if errors.Is(oerr, errBlobChanged) {
+				return n, oerr
+			}
 			return n, err
 		}
 		if n > 0 {
