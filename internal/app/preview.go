@@ -51,7 +51,19 @@ type preview struct {
 }
 
 // rangeRead reads bytes [off, off+n) of a blob, or from off to the end when n < 0.
+// A connection that breaks while the bytes come in is tried again, twice: the
+// pipeline retries failed requests, not bodies cut short.
 func (c *blobClient) rangeRead(ctx context.Context, cont, name string, off, n int64) ([]byte, int64, http.Header, error) {
+	for try := 0; ; try++ {
+		data, total, h, cut, err := c.rangeReadOnce(ctx, cont, name, off, n)
+		if !cut || try == 2 || ctx.Err() != nil {
+			return data, total, h, err
+		}
+	}
+}
+
+// rangeReadOnce is one try of rangeRead; cut says the body broke off.
+func (c *blobClient) rangeReadOnce(ctx context.Context, cont, name string, off, n int64) (data []byte, total int64, hdr http.Header, cut bool, err error) {
 	h := map[string]string{}
 	switch {
 	case n >= 0:
@@ -61,17 +73,17 @@ func (c *blobClient) rangeRead(ctx context.Context, cont, name string, off, n in
 	}
 	resp, err := c.do(ctx, http.MethodGet, c.urlFor(c.base, cont, name, nil), h)
 	if err != nil {
-		return nil, -1, nil, err
+		return nil, -1, nil, false, err
 	}
 	defer resp.Body.Close()
-	total := resp.ContentLength
+	total = resp.ContentLength
 	if cr := resp.Header.Get("Content-Range"); cr != "" { // bytes 0-1023/45678
 		if i := strings.LastIndexByte(cr, '/'); i >= 0 {
 			total, _ = strconv.ParseInt(cr[i+1:], 10, 64)
 		}
 	}
-	data, err := io.ReadAll(resp.Body)
-	return data, total, resp.Header, err
+	data, err = io.ReadAll(resp.Body)
+	return data, total, resp.Header, err != nil, err
 }
 
 // blobReaderAt reads a blob in cached chunks, for formats read from the end

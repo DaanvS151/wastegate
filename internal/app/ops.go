@@ -840,7 +840,9 @@ func baseName(p string) string {
 func (a *app) runDownload(ctx context.Context, j *job, conn *connection, items []opItem, dest string, skipExisting bool) error {
 	c := conn.client
 	p := newPool(16)
+	names := newTargets()
 	get := func(cont, name string, size, mod int64, target string) {
+		target = names.unique(target)
 		if skipExisting {
 			if st, err := os.Stat(target); err == nil && st.Size() == size {
 				j.skip(size)
@@ -882,6 +884,34 @@ func (a *app) runDownload(ctx context.Context, j *job, conn *connection, items [
 	}
 	p.Wait()
 	return nil
+}
+
+// targets hands out download paths: two blobs that map to the same file (names
+// that differ only by case, which Windows and macOS don't tell apart, or by
+// characters Windows can't use) get "name (2).ext" rather than share one.
+type targets struct {
+	mu    sync.Mutex
+	taken map[string]bool
+}
+
+func newTargets() *targets { return &targets{taken: map[string]bool{}} }
+
+func (t *targets) unique(p string) string {
+	key := func(s string) string {
+		if runtime.GOOS == "linux" {
+			return s
+		}
+		return strings.ToLower(s)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	cand := p
+	ext := filepath.Ext(p)
+	for i := 2; t.taken[key(cand)]; i++ {
+		cand = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(p, ext), i, ext)
+	}
+	t.taken[key(cand)] = true
+	return cand
 }
 
 type countWriter struct {
@@ -960,13 +990,18 @@ func (a *app) apiDownload(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	conn := a.conn
 	var items []opItem
-	if id := q.Get("zip"); id != "" {
+	id := q.Get("zip")
+	if id != "" {
 		items = a.zips[id]
 		delete(a.zips, id)
 	}
 	a.mu.Unlock()
 	if conn == nil {
 		fail(w, 400, errors.New("connect first"))
+		return
+	}
+	if id != "" && items == nil { // used already, or never asked for: not a download of something else
+		fail(w, 404, errors.New("this download has expired: start it again"))
 		return
 	}
 	if items == nil {
@@ -1002,13 +1037,44 @@ func (a *app) apiDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	done := make(chan error, 1)
 	j := a.jobs.start("zip", "Download "+describe(items)+" as zip", 0, total, func(context.Context, *job) error { return <-done })
+	// Everything is listed before anything is sent: a folder that can't be
+	// listed fails the download rather than leave a smaller zip.
+	entries, err := zipEntries(ctx, conn.client, items)
+	if err != nil {
+		done <- err
+		fail(w, 502, err)
+		return
+	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", contentDisposition(name+".zip"))
-	err := writeZip(ctx, conn.client, countWriter{w, j}, items)
+	sent := &sentWriter{w: w}
+	err = writeZip(ctx, conn.client, countWriter{sent, j}, entries)
 	if err != nil && ctx.Err() != nil {
 		err = errors.New("the download was stopped")
 	}
 	done <- err
+	switch {
+	case err == nil:
+	case sent.n == 0: // nothing sent yet: an error the browser shows as a failed download
+		w.Header().Del("Content-Disposition")
+		fail(w, 502, err)
+	default:
+		// Part of the zip is sent: break the connection, so the browser marks
+		// the download failed instead of saving a broken zip as finished.
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// sentWriter counts what was written to a response.
+type sentWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (s *sentWriter) Write(b []byte) (int, error) {
+	n, err := s.w.Write(b)
+	s.n += int64(n)
+	return n, err
 }
 
 type zipEntry struct {
@@ -1021,11 +1087,12 @@ var storedExts = map[string]bool{"jpg": true, "jpeg": true, "png": true, "gif": 
 	"mp3": true, "aac": true, "pdf": true, "parquet": true, "avro": true, "orc": true, "docx": true, "xlsx": true,
 	"pptx": true, "heic": true, "avif": true, "snappy": true, "lz4": true, "vhd": true, "vhdx": true, "bak": true}
 
-// writeZip streams items into a zip. Small blobs are fetched a few at a time
-// ahead of the writer; big ones stream straight through.
-func writeZip(ctx context.Context, c *blobClient, w io.Writer, items []opItem) error {
+// zipEntries lists what a zip of items holds, sorted by name. A folder that
+// can't be listed is an error: the zip would be missing it.
+func zipEntries(ctx context.Context, c *blobClient, items []opItem) ([]zipEntry, error) {
 	var entries []zipEntry
 	var mu sync.Mutex
+	var failed error
 	for _, it := range items {
 		switch it.Kind {
 		case "file":
@@ -1036,18 +1103,40 @@ func writeZip(ctx context.Context, c *blobClient, w io.Writer, items []opItem) e
 				top = baseName(it.Path)
 			}
 			prefix := it.prefix()
-			c.walk(ctx, "", 16, []*walkTask{{cont: it.Cont, prefix: prefix}}, walkFns{page: func(t *walkTask, pg *listing.Page) {
-				mu.Lock()
-				for _, b := range pg.Blobs {
-					if !b.IsDir {
-						entries = append(entries, zipEntry{cont: it.Cont, name: b.Name, zipName: top + "/" + strings.TrimPrefix(b.Name, prefix), size: b.Size, mod: b.Modified})
+			c.walk(ctx, "", 16, []*walkTask{{cont: it.Cont, prefix: prefix}}, walkFns{
+				page: func(t *walkTask, pg *listing.Page) {
+					mu.Lock()
+					for _, b := range pg.Blobs {
+						if !b.IsDir {
+							entries = append(entries, zipEntry{cont: it.Cont, name: b.Name, zipName: top + "/" + strings.TrimPrefix(b.Name, prefix), size: b.Size, mod: b.Modified})
+						}
 					}
-				}
-				mu.Unlock()
-			}}, nil)
+					mu.Unlock()
+				},
+				fail: func(t *walkTask, err error) {
+					mu.Lock()
+					if failed == nil {
+						failed = fmt.Errorf("%s couldn't be listed: %w", strings.TrimSuffix(t.cont+"/"+t.prefix, "/"), err)
+					}
+					mu.Unlock()
+				},
+			}, nil)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if failed != nil {
+		return nil, failed
+	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].zipName < entries[j].zipName })
+	return entries, nil
+}
+
+// writeZip streams entries into a zip. Small blobs are fetched a few at a time
+// ahead of the writer; big ones stream straight through. A blob that can't be
+// read fails the zip: a stand-in under its name would pass for the file.
+func writeZip(ctx context.Context, c *blobClient, w io.Writer, entries []zipEntry) error {
 
 	const small = 8 << 20
 	type fetched struct {
@@ -1108,21 +1197,21 @@ func writeZip(ctx context.Context, c *blobClient, w io.Writer, items []opItem) e
 			}
 			<-sem
 			if f.err != nil {
-				fmt.Fprintf(fw, "Wastegate could not download this blob: %s\n", shortErr(f.err))
-				continue
+				return fmt.Errorf("%s/%s: %w", e.cont, e.name, f.err)
 			}
-			fw.Write(f.data)
+			if _, err := fw.Write(f.data); err != nil {
+				return err
+			}
 			continue
 		}
 		r, err := c.openBlob(ctx, e.cont, e.name)
 		if err != nil {
-			fmt.Fprintf(fw, "Wastegate could not download this blob: %s\n", shortErr(err))
-			continue
+			return fmt.Errorf("%s/%s: %w", e.cont, e.name, err)
 		}
 		_, err = io.Copy(fw, r)
 		r.Close()
 		if err != nil {
-			return err
+			return fmt.Errorf("%s/%s: %w", e.cont, e.name, err)
 		}
 	}
 	return zw.Close()
