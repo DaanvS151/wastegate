@@ -56,6 +56,32 @@ func (a *armClient) call(ctx context.Context, method, u string, body any, into a
 	return json.Unmarshal(data, into)
 }
 
+// nextARM checks a next-page link before it's followed: the sign-in's token
+// goes with the request, so only to Resource Manager itself.
+func nextARM(link string) (string, error) {
+	if link != "" && !sameService(link, armBase) {
+		return "", fmt.Errorf("a next-page link outside Resource Manager: %.80s", link)
+	}
+	return link, nil
+}
+
+// sameService says whether link is on base's scheme, host and port, a port
+// written out (https://host:443/) or not.
+func sameService(link, base string) bool {
+	u, err := url.Parse(link)
+	b, berr := url.Parse(base)
+	if err != nil || berr != nil || u.Scheme != b.Scheme || !strings.EqualFold(u.Hostname(), b.Hostname()) {
+		return false
+	}
+	port := func(x *url.URL) string {
+		if p := x.Port(); p != "" {
+			return p
+		}
+		return map[string]string{"https": "443", "http": "80"}[x.Scheme]
+	}
+	return port(u) == port(b)
+}
+
 // accountInfo is one storage account as the picker shows it.
 type accountInfo struct {
 	ID            string            `json:"id"`
@@ -227,7 +253,9 @@ func (a *armClient) listAccountsBySubscription(ctx context.Context) ([]accountIn
 					})
 				}
 				mu.Unlock()
-				u = r.Next
+				if u, _ = nextARM(r.Next); u == "" {
+					return
+				}
 			}
 		}()
 	}

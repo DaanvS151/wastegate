@@ -87,7 +87,10 @@ func (a *armClient) listTenants(ctx context.Context) ([]directory, error) {
 			}
 			out = append(out, d)
 		}
-		u = r.Next
+		var err error
+		if u, err = nextARM(r.Next); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

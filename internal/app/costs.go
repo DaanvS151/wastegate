@@ -78,8 +78,14 @@ func newCostClient(cred azcore.TokenCredential) *armClient {
 			Retry: policy.RetryOptions{MaxRetries: -1}})}
 }
 
+// maxCostPages bounds how many pages one cost query may take. A storage
+// account's meters fit on the first; a total is never shown from part of them.
+const maxCostPages = 50
+
 // queryCosts asks once for a resource's cost by month, from the first of last
-// month to now, and splits the answer into the two months.
+// month to now, and splits the answer into the two months. An answer on more
+// than one page is read to its last page: a total from part of the rows would
+// look complete and be wrong, so any page that fails fails the whole.
 func (a *armClient) queryCosts(ctx context.Context, id string, now time.Time) (*costReport, error) {
 	rg, err := resourceGroupOf(id)
 	if err != nil {
@@ -106,20 +112,34 @@ func (a *armClient) queryCosts(ctx context.Context, id string, now time.Time) (*
 			"filter": map[string]any{"dimensions": map[string]any{"name": "ResourceId", "operator": "In", "values": []string{strings.ToLower(id)}}},
 		},
 	}
-	var r struct {
-		Properties struct {
-			NextLink string                  `json:"nextLink"`
-			Columns  []struct{ Name string } `json:"columns"`
-			Rows     [][]any                 `json:"rows"`
-		} `json:"properties"`
-	}
-	u := armBase + rg + "/providers/Microsoft.CostManagement/query?api-version=2023-11-01"
-	if err := a.call(ctx, http.MethodPost, u, body, &r); err != nil {
-		return nil, err
-	}
 	col := map[string]int{}
-	for i, c := range r.Properties.Columns {
-		col[c.Name] = i
+	var rows [][]any
+	u := armBase + rg + "/providers/Microsoft.CostManagement/query?api-version=2023-11-01"
+	for page := 0; u != ""; page++ {
+		if page == maxCostPages {
+			return nil, fmt.Errorf("Cost Management's answer ran past %d pages, so no total is shown rather than part of one", maxCostPages)
+		}
+		var r struct {
+			Properties struct {
+				NextLink string                  `json:"nextLink"`
+				Columns  []struct{ Name string } `json:"columns"`
+				Rows     [][]any                 `json:"rows"`
+			} `json:"properties"`
+		}
+		// A next page is asked for with the same query.
+		if err := a.call(ctx, http.MethodPost, u, body, &r); err != nil {
+			return nil, err
+		}
+		if page == 0 {
+			for i, c := range r.Properties.Columns {
+				col[c.Name] = i
+			}
+		}
+		rows = append(rows, r.Properties.Rows...)
+		var err error
+		if u, err = nextARM(r.Properties.NextLink); err != nil {
+			return nil, err
+		}
 	}
 	str := func(row []any, name string) string {
 		if i, ok := col[name]; ok && i < len(row) {
@@ -151,7 +171,7 @@ func (a *armClient) queryCosts(ctx context.Context, id string, now time.Time) (*
 		MonthToDate: &costPeriod{From: first.Format("2006-01-02"), To: now.Format("2006-01-02"), Rows: []costRow{}},
 		Fetched:     now.Format(time.RFC3339),
 	}
-	for _, row := range r.Properties.Rows {
+	for _, row := range rows {
 		m, ok := monthOf(row)
 		if !ok {
 			return nil, errors.New("Cost Management's answer had no month column")

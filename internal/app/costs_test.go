@@ -1,12 +1,14 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +25,12 @@ type fakeCostManagement struct {
 	usage    bool // answer with UsageDate (yyyymmdd) instead of BillingMonth
 
 	waitHeader, waitSecs string // the limit a 429 names, and its wait
+
+	// paged answers one row per page, linking each to the next; nextHost puts
+	// the link on another host, and failPage (from 1) fails that page.
+	paged    bool
+	nextHost string
+	failPage int
 }
 
 func (f *fakeCostManagement) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -62,13 +70,28 @@ func (f *fakeCostManagement) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.usage {
 		dateCol = "UsageDate"
 	}
+	rows := [][]any{
+		{22.86, 1043.99, month("2026-11"), "General Block Blob v2", "Hot LRS Data Stored", "1 GB/Month", "USD"},
+		{41.84, 437.8, month("2026-11"), "Bandwidth", "Standard Data Transfer Out", "1 GB", "USD"},
+		{9.5, 410.2, month("2026-12"), "General Block Blob v2", "Hot LRS Data Stored", "1 GB/Month", "USD"},
+	}
+	next := ""
+	if f.paged {
+		page, _ := strconv.Atoi(r.URL.Query().Get("$skiptoken"))
+		if page+1 == f.failPage {
+			http.Error(w, `{"error":{"code":"InternalServerError"}}`, http.StatusInternalServerError)
+			return
+		}
+		if page+1 < len(rows) {
+			host := cmp.Or(f.nextHost, r.Host)
+			next = "https://" + host + r.URL.Path + "?api-version=2023-11-01&$skiptoken=" + strconv.Itoa(page+1)
+		}
+		rows = rows[page : page+1]
+	}
 	json.NewEncoder(w).Encode(map[string]any{"properties": map[string]any{
-		"columns": []map[string]string{{"name": "Cost"}, {"name": "UsageQuantity"}, {"name": dateCol}, {"name": "MeterSubCategory"}, {"name": "Meter"}, {"name": "UnitOfMeasure"}, {"name": "Currency"}},
-		"rows": [][]any{
-			{22.86, 1043.99, month("2026-11"), "General Block Blob v2", "Hot LRS Data Stored", "1 GB/Month", "USD"},
-			{41.84, 437.8, month("2026-11"), "Bandwidth", "Standard Data Transfer Out", "1 GB", "USD"},
-			{9.5, 410.2, month("2026-12"), "General Block Blob v2", "Hot LRS Data Stored", "1 GB/Month", "USD"},
-		},
+		"nextLink": next,
+		"columns":  []map[string]string{{"name": "Cost"}, {"name": "UsageQuantity"}, {"name": dateCol}, {"name": "MeterSubCategory"}, {"name": "Meter"}, {"name": "UnitOfMeasure"}, {"name": "Currency"}},
+		"rows":     rows,
 	}})
 }
 
@@ -164,6 +187,28 @@ func TestCostsByUsageDate(t *testing.T) {
 	before := f.calls.Load()
 	if r = newCostService("").get(context.Background(), client, "C:/Program Files/Git"+testAcct, "", time.Now()); r.Error == "" || f.calls.Load() != before {
 		t.Errorf("a mangled ID: %q, %d queries", r.Error, f.calls.Load()-before)
+	}
+}
+
+// An answer on several pages is read to the end, each next page asked with the
+// same query. A page that fails, or a link off Resource Manager, fails the
+// whole: never a total from part of the rows.
+func TestCostsReadEveryPage(t *testing.T) {
+	now := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	f := &fakeCostManagement{paged: true}
+	client := startFakeCosts(t, f)
+	r, err := client.queryCosts(context.Background(), testAcct, now)
+	if err != nil || f.calls.Load() != 3 || r.LastMonth.Total != 22.86+41.84 || len(r.LastMonth.Rows) != 2 || r.MonthToDate.Total != 9.5 {
+		t.Fatalf("three pages: %v after %d queries, %+v", err, f.calls.Load(), r)
+	}
+	f.failPage = 2
+	if r, err = client.queryCosts(context.Background(), testAcct, now); err == nil || r != nil {
+		t.Errorf("a failed second page: %+v, %v", r, err)
+	}
+	f.failPage, f.nextHost = 0, "elsewhere.example"
+	before := f.calls.Load()
+	if _, err = client.queryCosts(context.Background(), testAcct, now); err == nil || !strings.Contains(err.Error(), "outside Resource Manager") || f.calls.Load() != before+1 {
+		t.Errorf("a link to another host: %v, %d queries", err, f.calls.Load()-before)
 	}
 }
 
